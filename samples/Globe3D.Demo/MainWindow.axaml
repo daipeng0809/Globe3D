@@ -32,6 +32,8 @@
         <TextBlock Text="工具" FontSize="11" Foreground="#7094B8" VerticalAlignment="Center" />
         <Button x:Name="ScaleButton" Content="比例尺：开" FontSize="12" Padding="10,3" />
         <Button x:Name="VectorLayerButton" Content="矢量图层：开" FontSize="12" Padding="10,3" />
+        <Button x:Name="GisVectorButton" Content="加载矢量文件" FontSize="12" Padding="10,3" />
+        <Button x:Name="GisRasterButton" Content="加载栅格文件" FontSize="12" Padding="10,3" />
         <Border Width="1" Background="#2A3E56" Margin="4,2" />
         <Button x:Name="DistanceButton" Content="距离" FontSize="12" Padding="10,3" />
         <Button x:Name="PolygonButton" Content="多边形" FontSize="12" Padding="10,3" />

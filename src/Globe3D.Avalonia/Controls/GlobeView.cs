@@ -124,6 +124,7 @@ public partial class GlobeView : Panel
         _surface.FrameRendered += OnSurfaceFrameRendered;
         _surface.ErrorOccurred += OnSurfaceError;
         Layers.CollectionChanged += OnLayersCollectionChanged;
+        RasterLayers.CollectionChanged += OnRasterLayersCollectionChanged;
     }
 
     private OrbitCamera _camera => _surface.Camera;
@@ -149,7 +150,11 @@ public partial class GlobeView : Panel
     public static readonly StyledProperty<double> PitchProperty =
         AvaloniaProperty.Register<GlobeView, double>(nameof(Pitch));
 
-    /// <summary>航向角（度）。</summary>
+    /// <summary>
+    /// 航向角（度）。三维模式下改变它会驱动相机绕观察中心公转，屏幕上方对应的地面方位为
+    /// -Heading；因此上下拖动始终沿屏幕竖直方向倾斜、左右拖动沿屏幕水平方向旋转。
+    /// 平面模式下不生效。
+    /// </summary>
     public static readonly StyledProperty<double> HeadingProperty =
         AvaloniaProperty.Register<GlobeView, double>(nameof(Heading));
 
@@ -594,10 +599,7 @@ public partial class GlobeView : Panel
         var level = _preserveZoomOnFlatModeChange ? GetZoomLevel() : double.NaN;
 
         // 投影切换后旧的飞行轨迹/惯性速度不再适用，统一取消，避免在两种投影间插值
-        _flight = null;
-        _inertiaActive = false;
-        _inertiaLongitudeSpeed = 0d;
-        _inertiaLatitudeSpeed = 0d;
+        CancelCameraAnimations();
 
         _camera.IsFlat = isFlat;
         _camera.Normalize();
@@ -652,8 +654,8 @@ public partial class GlobeView : Panel
 
     private void ApplyTileSource()
     {
-        _surface.SetTileSource(TileSource);
-        Refresh();
+        // 栅格图层存在时由合成源接管（底图 + 栅格），否则直接使用原始源
+        RebuildRasterOverlay();
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -676,7 +678,7 @@ public partial class GlobeView : Panel
         if (string.IsNullOrWhiteSpace(path))
         {
             if (TileSource == null)
-                _surface.SetTileSource(null);
+                RebuildRasterOverlay();
             return;
         }
 
@@ -694,8 +696,7 @@ public partial class GlobeView : Panel
                 _syncing = false;
             }
 
-            _surface.SetTileSource(source);
-            Refresh();
+            RebuildRasterOverlay();
         }
         catch (Exception ex)
         {
@@ -802,9 +803,11 @@ public partial class GlobeView : Panel
     #region 公开方法
 
     /// <summary>立即把视角定位到指定经纬度与高度。中心与高度在同一次相机更新中生效。</summary>
+    /// <remarks>会取消进行中的飞行/惯性，避免旧动画在新定位后继续把镜头拉回原处。</remarks>
     public void JumpTo(double latitude, double longitude, double altitudeMeters)
     {
         ClearPendingZoom();
+        CancelCameraAnimations();
 
         _syncing = true;
         try
@@ -820,7 +823,54 @@ public partial class GlobeView : Panel
 
         ApplyCameraProperties();
         SyncPropertiesFromCamera();
+        StopTickerIfIdle();
         Refresh();
+    }
+
+    /// <summary>
+    /// 复位视角：同时恢复中心经纬度、缩放（相机高度）、俯仰角与航向角，
+    /// 并取消进行中的飞行/惯性，避免旧动画把镜头拉回原处。
+    /// </summary>
+    /// <param name="latitude">复位后的中心纬度，默认 32（控件初始值）。</param>
+    /// <param name="longitude">复位后的中心经度，默认 108（控件初始值）。</param>
+    /// <param name="altitudeMeters">复位后的相机高度（米），默认 10 200 000（控件初始值）。</param>
+    /// <param name="pitch">复位后的视线俯仰角，默认 0（正俯视）。</param>
+    /// <param name="heading">复位后的航向角，默认 0（正北朝上）。</param>
+    /// <remarks>
+    /// 平面模式下高度同样控制缩放，俯仰/航向保留数值但不参与投影，切回三维后生效。
+    /// </remarks>
+    public void ResetView(double latitude = 32d, double longitude = 108d,
+        double altitudeMeters = 10_200_000d, double pitch = 0d, double heading = 0d)
+    {
+        _syncing = true;
+        try
+        {
+            SetCurrentValue(CenterLatitudeProperty, latitude);
+            SetCurrentValue(CenterLongitudeProperty, longitude);
+            SetCurrentValue(AltitudeProperty, altitudeMeters);
+            SetCurrentValue(PitchProperty, pitch);
+            SetCurrentValue(HeadingProperty, heading);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+
+        ClearPendingZoom();
+        CancelCameraAnimations();
+        ApplyCameraProperties();
+        SyncPropertiesFromCamera();
+        StopTickerIfIdle();
+        Refresh();
+    }
+
+    /// <summary>取消进行中的飞行与惯性：程序化定位优先于旧动画。</summary>
+    private void CancelCameraAnimations()
+    {
+        _flight = null;
+        _inertiaActive = false;
+        _inertiaLongitudeSpeed = 0d;
+        _inertiaLatitudeSpeed = 0d;
     }
 
     /// <summary>

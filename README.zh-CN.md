@@ -25,6 +25,7 @@
   - [最简用法](#最简用法)
   - [添加标记、区域与标注](#添加标记区域与标注)
   - [矢量图形与测量工具](#矢量图形与测量工具)
+  - [GIS 数据图层](#gis-数据图层)
   - [图片图标标记](#图片图标标记)
   - [相机控制](#相机控制)
   - [缩放级别](#缩放级别)
@@ -57,6 +58,8 @@
 | 接近提示 | 鼠标靠近标记点时高亮并在鼠标旁弹出提示，可按标记点关闭                                                         |
 | 区域 | 经纬度顶点自动做球面细分，支持填充与描边                                                                       |
 | 矢量图形 | 圆形、方形、线条/折线、多边形，支持镂空、边框颜色/宽度/虚线，图层可整体显隐                                     |
+| GIS 矢量格式 | GeoJSON、KML/KMZ、GPX、Shapefile（含 .prj 投影反算）、CSV/JSON 点表，直接加载为图层元素                    |
+| 栅格图层 | GeoTIFF、带配准文件的 PNG/JPEG、ASCII Grid 叠加在影像底图之上，支持透明度、NODATA 透明与 DEM 色带            |
 | 测量工具 | 比例尺；距离测量与多边形/圆形/方形面积测量，自动在图上标注长度与面积                                           |
 | 文字标注 | 使用 Avalonia 矢量绘制，中文清晰，自动防重叠避让                                                               |
 | 交互 | 左键旋转、右键倾斜、滚轮缩放、双击飞行、标记/地表拾取                                                          |
@@ -83,13 +86,13 @@
 ## 安装
 
 ```bash
-dotnet add package Globe3D.Avalonia --version 3.0.0
+dotnet add package Globe3D.Avalonia --version 3.1.0
 ```
 
 或直接在工程中引用：
 
 ```xml
-<PackageReference Include="Globe3D.Avalonia" Version="3.0.0" />
+<PackageReference Include="Globe3D.Avalonia" Version="3.1.0" />
 ```
 
 XAML 命名空间：
@@ -241,6 +244,50 @@ var m = globe.AddMeasurement(GlobeTool.Distance,
 `PolygonArea` / `CircleArea` / `FormatDistance` / `FormatArea`），可用于自定义标注或核对结果。
 面积按较小一侧报告：包住极点或超过半球的多边形会取补集（结果不大于 2πR²）。
 
+### GIS 数据图层
+
+内置常用 GIS 格式解析（不引入 GDAL 等原生依赖，兼容 Native AOT）。矢量数据直接转换为图层元素，
+栅格数据作为独立图层叠加在影像底图之上：
+
+```csharp
+// 矢量：GeoJSON / KML / KMZ / GPX / Shapefile / CSV / JSON 点表
+var gisLayer = await GlobeLayer.LoadAsync(@"C:\data\roads.geojson");
+globe.Layers.Add(gisLayer);
+
+// 自定义样式：点/线/面分别配色，LabelProperty 指定标签字段
+var styled = GlobeLayer.Load(@"C:\data\parcels.shp", new GlobeLayerLoadOptions
+{
+    Style = new GlobeLayerStyle
+    {
+        PointFill = null,                                       // 不绘制点要素
+        PolygonFill = new SolidColorBrush(Color.Parse("#3C40C4FF")),
+        LabelProperty = "name"
+    }
+});
+globe.Layers.Add(styled);
+
+// 栅格：GeoTIFF / 配准图像（PNG、JPEG + .pgw/.jgw/.wld）/ ESRI ASCII Grid
+var rasterLayer = await globe.AddRasterLayerAsync(@"C:\data\dem.tif");
+rasterLayer.Opacity = 0.7;          // 叠加不透明度
+rasterLayer.IsVisible = false;      // 参与/退出合成立即生效
+```
+
+| 类型 | 支持格式 |
+| --- | --- |
+| 矢量 | GeoJSON、KML、KMZ、GPX、Shapefile（.shp + .dbf / .prj / .cpg）、CSV/TXT 点表、JSON 点表 |
+| 栅格 | GeoTIFF（条带/瓦片、Deflate/LZW/PackBits、8/16 位、RGB/灰度/调色板）、带坐标配准文件的 PNG/JPEG/BMP/WebP、ESRI ASCII Grid |
+
+- 点要素转为 `GlobeMarker`，线要素转为 `GlobePolylineVector`，面要素转为 `GlobePolygonVector`；
+  内环保存到 `Holes`，填充时正确挖洞（三维与平面模式都支持）。属性表默认保存在 `Tag` 中。
+- Shapefile 会读取 `.prj` 做投影反算（WGS84 / Web Mercator / UTM / CGCS2000 高斯-克吕格）；
+  GCJ-02 / BD-09 数据用 `SourceCoordinateSystem` 指定后自动纠偏。
+- 栅格图层叠加在 `TileSource` 底图之上，支持 `IsVisible` / `Opacity`；NODATA 区域自动透明。
+  单波段/DEM 可用 `GeoRasterColorRamp`（Gray / Terrain / Jet / CoolWarm）与
+  `GeoRasterStretch`（MinMax / Percentile / None）着色，`MaxSize` 限制载入的最大边长。
+- 格式矩阵、样式与限制详见 [docs/gis-formats.md](docs/gis-formats.md)（英文）。
+- 所有解析器均按公开格式规范独立实现，不包含 GDAL / PROJ / libtiff 等第三方代码；格式规范来源、
+  商标与免责声明见该文档的 “Specifications, attribution and trademarks” 章节。
+
 ### 图片图标标记
 
 任何 Avalonia `IImage` 都能当作标记图标；也可以只给文件路径，控件会按需加载并缓存。
@@ -301,6 +348,9 @@ globe.FlyTo(31.23, 121.47, 260_000,
 globe.SetView(31.23, 121.47, 12);                   // 原子设置中心 + 缩放级别
 globe.JumpToLevel(31.23, 121.47, 12);               // SetView 的别名
 
+globe.ResetView();                                  // 复位：中心、缩放、俯仰、航向（默认 32N/108E/10 200 km）
+globe.ResetView(33, 108, 9_500_000);                // 指定复位目标
+
 globe.CenterLatitude = 33;                          // 也可直接设属性
 globe.CenterLongitude = 108;                        // 请求中心（平面模式可被视口夹取）
 globe.Altitude = 9_500_000;                         // 离地高度（米）
@@ -309,6 +359,9 @@ double effectivePitch = globe.GetEffectivePitch();  // 实际视线俯仰角（�
 double actualLat = globe.EffectiveCenterLatitude;   // 实际绘制中心（平面边缘可能不同）
 double actualLon = globe.EffectiveCenterLongitude;
 ```
+
+`ResetView` 同时复位中心经纬度、缩放（相机高度）、俯仰角与航向角，并取消进行中的飞行/惯性；
+`JumpTo` / `FlyTo` / `SetView` 也会取消旧动画，避免定位后被上一段动画继续拉走。
 
 ### 缩放级别
 
@@ -512,7 +565,7 @@ globe.TileSource = new CompositeTileSource(
 | `CenterLongitude` | double | 108 | 观察中心经度 |
 | `Altitude` | double | 10 200 000 | 相机离地高度（米） |
 | `Pitch` | double | 0 | 视线俯仰角，0-88 度（仅三维；平面模式保留数值） |
-| `Heading` | double | 0 | 航向角 |
+| `Heading` | double | 0 | 航向角：驱动相机绕中心公转，屏幕上方方位为 -Heading，拖动方向始终与屏幕一致 |
 | `MinAltitude` / `MaxAltitude` | double | 10 000 / 51 000 000 | 缩放上下限 |
 | `MbTilesPath` | string? | null | MBTiles 路径，自动创建数据源 |
 | `TileSource` | ITileSource? | null | 自定义瓦片源 |
@@ -638,6 +691,7 @@ dotnet run --project samples/Globe3D.Demo -- --coordinate-test        # 坐标�
 dotnet run --project samples/Globe3D.Demo -- --vector-test            # 矢量图形/测量/比例尺与图层显隐回归
 dotnet run --project samples/Globe3D.Demo -- --zoom-level-test        # 缩放级别换算、上下限与平面模式回归
 dotnet run --project samples/Globe3D.Demo -- --view-api-test          # 切换保级、SetView、中心不回写与低空/高空俯仰回归
+dotnet run --project samples/Globe3D.Demo -- --reset-test             # 复位中心/缩放/俯仰/航向并取消旧飞行回归
 dotnet run --project samples/Globe3D.Demo -- --geodesy-test           # 测地线距离/面积与极区多边形回归
 dotnet run --project samples/Globe3D.Demo -- --vector-seam-test       # 平面模式跨 ±180° 折线/多边形回归
 ```

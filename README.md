@@ -25,6 +25,7 @@ polygons and text labels. The same control can switch to a flat 2D Web Mercator 
   - [Minimal usage](#minimal-usage)
   - [Markers, regions and labels](#markers-regions-and-labels)
   - [Vector shapes and measurement](#vector-shapes-and-measurement)
+  - [GIS data layers](#gis-data-layers)
   - [Image markers](#image-markers)
   - [Camera control](#camera-control)
   - [Zoom levels](#zoom-levels)
@@ -64,6 +65,8 @@ polygons and text labels. The same control can switch to a flat 2D Web Mercator 
 | Hover tips | Highlight and tooltip near markers; can be disabled per marker |
 | Regions | Spherical subdivision for longitude/latitude vertices, fill and stroke, antimeridian aware |
 | Vector shapes | Circles, squares, lines/polylines and polygons with hollow outlines, custom stroke colour/width/dash; layer visibility toggle |
+| GIS vector formats | GeoJSON, KML/KMZ, GPX, Shapefile (with `.prj` reprojection) and CSV/JSON point tables loaded as regular layer elements |
+| Raster layers | GeoTIFF, world-file images and ASCII Grid composited over the basemap, with opacity, NODATA transparency and DEM colour ramps |
 | Measurement | Scale bar; distance measurement and polygon/circle/square area measurement with on-map results |
 | Labels | Avalonia vector text with overlap avoidance |
 | Interaction | Rotate, tilt, zoom, double-click fly-to, marker/ground picking |
@@ -93,13 +96,13 @@ polygons and text labels. The same control can switch to a flat 2D Web Mercator 
 ## Installation
 
 ```bash
-dotnet add package Globe3D.Avalonia --version 3.0.0
+dotnet add package Globe3D.Avalonia --version 3.1.0
 ```
 
 Or in a project file:
 
 ```xml
-<PackageReference Include="Globe3D.Avalonia" Version="3.0.0" />
+<PackageReference Include="Globe3D.Avalonia" Version="3.1.0" />
 ```
 
 XAML namespace:
@@ -254,6 +257,54 @@ sphere return their complement (never more than 2πR²).
 See [docs/vector-measure.md](https://github.com/daipeng0809/Globe3D/blob/master/docs/vector-measure.md)
 for rendering details and formula notes.
 
+### GIS data layers
+
+Common GIS formats are parsed by the library itself (no GDAL or native dependency, Native AOT
+compatible). Vector data becomes regular layer elements; raster data is composited over the imagery
+basemap as its own layer:
+
+```csharp
+// Vector: GeoJSON / KML / KMZ / GPX / Shapefile / CSV / JSON point tables
+var gisLayer = await GlobeLayer.LoadAsync(@"C:\data\roads.geojson");
+globe.Layers.Add(gisLayer);
+
+// Custom styling: points, lines and polygons have separate brushes; LabelProperty picks the label
+var styled = GlobeLayer.Load(@"C:\data\parcels.shp", new GlobeLayerLoadOptions
+{
+    Style = new GlobeLayerStyle
+    {
+        PointFill = null,                                       // skip point features
+        PolygonFill = new SolidColorBrush(Color.Parse("#3C40C4FF")),
+        LabelProperty = "name"
+    }
+});
+globe.Layers.Add(styled);
+
+// Raster: GeoTIFF / world-file image (PNG, JPEG + .pgw/.jgw/.wld) / ESRI ASCII Grid
+var rasterLayer = await globe.AddRasterLayerAsync(@"C:\data\dem.tif");
+rasterLayer.Opacity = 0.7;          // blend with the basemap
+rasterLayer.IsVisible = false;      // enter or leave the composition immediately
+```
+
+| Kind | Supported formats |
+| --- | --- |
+| Vector | GeoJSON, KML, KMZ, GPX, Shapefile (`.shp` + `.dbf` / `.prj` / `.cpg`), CSV/TXT point tables, JSON point tables |
+| Raster | GeoTIFF (strips/tiles, Deflate/LZW/PackBits, 8/16-bit, RGB/grayscale/palette), PNG/JPEG/BMP/WebP with a world file, ESRI ASCII Grid |
+
+- Points become `GlobeMarker`s, lines become `GlobePolylineVector`s and polygons become
+  `GlobePolygonVector`s; interior rings are stored in `Holes` and rendered as holes in both 3D and
+  flat mode. Attributes are kept in `Tag`.
+- Shapefile `.prj` files are parsed for reprojection (WGS84 / Web Mercator / UTM / CGCS2000
+  Gauss-Krüger). For GCJ-02 / BD-09 data set `SourceCoordinateSystem`.
+- Raster layers are composited over `TileSource` with `IsVisible` / `Opacity`; NODATA cells are
+  transparent. Single-band DEMs can be colourised with `GeoRasterColorRamp` (Gray / Terrain / Jet /
+  CoolWarm) and `GeoRasterStretch` (MinMax / Percentile / None); `MaxSize` caps the loaded size.
+- See [docs/gis-formats.md](https://github.com/daipeng0809/Globe3D/blob/master/docs/gis-formats.md)
+  for the full format matrix, styling and limits.
+- All parsers are independent implementations of the public specifications listed in
+  [Specifications, attribution and trademarks](https://github.com/daipeng0809/Globe3D/blob/master/docs/gis-formats.md#specifications-attribution-and-trademarks);
+  no GDAL/PROJ/libtiff code is included. Trademark notices are in the same document.
+
 ### Image markers
 
 Any Avalonia `IImage` can be used as a marker icon, or just provide a file path and the control loads
@@ -305,6 +356,9 @@ globe.FlyTo(31.23, 121.47, 260_000,
 globe.SetView(31.23, 121.47, 12);                       // atomic centre + zoom level
 globe.JumpToLevel(31.23, 121.47, 12);                   // alias for SetView
 
+globe.ResetView();                                      // reset centre, zoom, pitch and heading
+globe.ResetView(33, 108, 9_500_000);                    // reset to a custom camera
+
 globe.CenterLatitude = 33;
 globe.CenterLongitude = 108;                              // requested centre (flat mode may clamp)
 globe.Altitude = 9_500_000;                              // metres above ground
@@ -313,6 +367,10 @@ double effectivePitch = globe.GetEffectivePitch();       // actual view pitch (0
 double actualLat = globe.EffectiveCenterLatitude;        // actual drawn centre (may differ at map edge)
 double actualLon = globe.EffectiveCenterLongitude;
 ```
+
+`ResetView` restores the centre, zoom (camera altitude), pitch and heading, and cancels running
+flight/inertia animations; `JumpTo` / `FlyTo` / `SetView` also cancel old animations so a new
+position is not pulled back by a previous one.
 
 ### Zoom levels
 
@@ -527,7 +585,7 @@ globe.TileSource = new CompositeTileSource(
 | `CenterLongitude` | double | 108 | Centre longitude |
 | `Altitude` | double | 10 200 000 | Camera altitude in metres |
 | `Pitch` | double | 0 | View pitch, 0-88° (3D only; retained in flat mode) |
-| `Heading` | double | 0 | Heading (3D only) |
+| `Heading` | double | 0 | Heading (3D only): rotates the camera around the centre; screen-up points to -Heading, so drags always follow the screen |
 | `MinAltitude` / `MaxAltitude` | double | 10 000 / 51 000 000 | Zoom limits |
 | `MbTilesPath` | string? | null | MBTiles path; creates a source automatically |
 | `TileSource` | ITileSource? | null | Custom tile source |
@@ -639,6 +697,7 @@ dotnet run --project samples/Globe3D.Demo -- --coordinate-test
 dotnet run --project samples/Globe3D.Demo -- --vector-test
 dotnet run --project samples/Globe3D.Demo -- --zoom-level-test
 dotnet run --project samples/Globe3D.Demo -- --view-api-test
+dotnet run --project samples/Globe3D.Demo -- --reset-test
 dotnet run --project samples/Globe3D.Demo -- --geodesy-test
 dotnet run --project samples/Globe3D.Demo -- --vector-seam-test
 ```

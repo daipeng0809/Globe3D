@@ -47,6 +47,16 @@ public abstract class GlobeVector
 
     /// <summary>构成本图形的经纬度环（绘制时自动做球面插值与地平线裁剪）。</summary>
     protected internal abstract IReadOnlyList<GeoPoint> BuildRing();
+
+    /// <summary>
+    /// 构成图形的全部环：第一个为外环，其余为内环（孔洞，仅填充时挖空，不描边）。
+    /// 默认只返回 <see cref="BuildRing"/>。
+    /// </summary>
+    protected internal virtual IReadOnlyList<IReadOnlyList<GeoPoint>> BuildRings()
+    {
+        var ring = BuildRing();
+        return [ring];
+    }
 }
 
 /// <summary>
@@ -61,10 +71,28 @@ public class GlobePolylineVector : GlobeVector
     /// <summary>是否闭合（线条/折线为 false，多边形为 true）。</summary>
     public bool Closed { get; set; }
 
+    /// <summary>孔洞环集合（多边形有效）：绘制时从填充中挖除，不影响描边。</summary>
+    public IList<IList<GeoPoint>> Holes { get; } = new List<IList<GeoPoint>>();
+
     protected internal override bool IsClosedRing => Closed;
 
     protected internal override IReadOnlyList<GeoPoint> BuildRing() =>
         Points as IReadOnlyList<GeoPoint> ?? Points.ToList();
+
+    protected internal override IReadOnlyList<IReadOnlyList<GeoPoint>> BuildRings()
+    {
+        if (Holes.Count == 0)
+            return [BuildRing()];
+
+        var rings = new List<IReadOnlyList<GeoPoint>>(Holes.Count + 1) { BuildRing() };
+        foreach (var hole in Holes)
+        {
+            if (hole.Count >= 3)
+                rings.Add(hole as IReadOnlyList<GeoPoint> ?? hole.ToList());
+        }
+
+        return rings;
+    }
 
     /// <summary>追加一个经纬度顶点。</summary>
     public GlobePolylineVector AddPoint(double latitude, double longitude, double altitude = 0d)

@@ -256,6 +256,24 @@ public class GlobeLayer : INotifyPropertyChanged
     /// <summary>文字标注集合。</summary>
     public AvaloniaList<GlobeLabel> Labels { get; } = new();
 
+    /// <summary>
+    /// 从 GIS 文件加载图层：GeoJSON / KML / KMZ / GPX / Shapefile / CSV / JSON 点表。
+    /// 点要素转为标记点，线要素转为折线，面要素转为多边形（内环作为孔洞）。
+    /// </summary>
+    /// <param name="filePath">数据文件路径。</param>
+    /// <param name="options">加载选项（样式、坐标系、名称等）；为空时使用默认样式。</param>
+    /// <param name="format">显式指定格式；默认识别扩展名。</param>
+    /// <exception cref="FileNotFoundException">文件不存在。</exception>
+    /// <exception cref="NotSupportedException">格式不受支持。</exception>
+    public static GlobeLayer Load(string filePath, GlobeLayerLoadOptions? options = null,
+        GlobeDataFormat format = GlobeDataFormat.Auto) =>
+        GlobeLayerLoader.Load(filePath, options, format);
+
+    /// <summary>异步版本：文件解析在线程池执行，避免阻塞 UI 线程。</summary>
+    public static Task<GlobeLayer> LoadAsync(string filePath, GlobeLayerLoadOptions? options = null,
+        GlobeDataFormat format = GlobeDataFormat.Auto) =>
+        GlobeLayerLoader.LoadAsync(filePath, options, format);
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public override string ToString() => string.IsNullOrEmpty(Name) ? "Layer" : Name;

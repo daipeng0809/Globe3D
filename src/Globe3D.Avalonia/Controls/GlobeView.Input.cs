@@ -515,9 +515,18 @@ public partial class GlobeView
         var metersPerPixel = 2d * altitude * tanHalf / height;
         var degreesPerPixel = metersPerPixel / GeoMath.EarthRadius * MathUtil.RadToDeg;
 
+        // 屏幕上方对应的地面方位为 -Heading（与 OrbitCamera 的公转约定一致）：
+        // 先把屏幕拖动增量换算到地理东西/南北方向，航向旋转后拖动方向仍与屏幕一致。
+        // Heading = 0 时与原映射完全等价。
+        var headingRad = -_camera.Heading * MathUtil.DegToRad;
+        var cosHeading = Math.Cos(headingRad);
+        var sinHeading = Math.Sin(headingRad);
+        var groundEast = -dx * cosHeading + dy * sinHeading;
+        var groundNorth = dx * sinHeading + dy * cosHeading;
+
         var cosLat = Math.Max(0.15d, Math.Cos(_camera.CenterLatitude * MathUtil.DegToRad));
-        var deltaLongitude = -dx * degreesPerPixel / cosLat;
-        var deltaLatitude = dy * degreesPerPixel;
+        var deltaLongitude = groundEast * degreesPerPixel / cosLat;
+        var deltaLatitude = groundNorth * degreesPerPixel;
 
         _camera.CenterLongitude += deltaLongitude;
         _camera.CenterLatitude += deltaLatitude;

@@ -51,7 +51,7 @@ to 3D restores the previous orientation. Right-drag tilt is disabled in flat mod
 
 ## Heading and pitch in flat mode
 
-Flat mode is a north-up orthographic Web Mercator view. `Heading` (map rotation) and `Pitch`
+Flat mode is a north-up orthographic Web Mercator view. `Heading` (3D camera azimuth) and `Pitch`
 (tilt) only affect the 3D globe: the flat projection does not rotate or tilt, even when both
 properties are non-zero.
 

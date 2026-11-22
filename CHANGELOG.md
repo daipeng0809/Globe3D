@@ -3,6 +3,67 @@
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.1.0] - 2026-11-22
+
+### 新增
+
+- **GIS 矢量格式**：`GlobeLayer.Load` / `LoadAsync` 直接加载 GeoJSON、KML、KMZ、GPX、
+  Shapefile（.shp + .dbf / .prj / .cpg）、CSV/TXT 与 JSON 点表；点要素→标记点、线要素→折线、
+  面要素→多边形，多边形内环保存到 `GlobePolylineVector.Holes` 并在填充时挖洞（三维/平面模式均支持）；
+  属性表默认保存在 `Tag`，`GlobeLayerStyle` 可分别配置点/线/面样式与标签字段
+- **投影支持**：Shapefile `.prj` 解析（WGS84 / Web Mercator / UTM / CGCS2000 高斯-克吕格），
+  横轴墨卡托正反算；`GlobeLayerLoadOptions.SourceCoordinateSystem` 支持 GCJ-02 / BD-09 数据纠偏
+- **栅格图层**：`GeoRasterLoader` 读取 GeoTIFF（条带/瓦片、Deflate/LZW/PackBits、8/16 位、
+  RGB/灰度/调色板/CMYK、PixelIsArea/PixelIsPoint、ModelTransformation）、带 World File 的
+  PNG/JPEG/BMP/WebP、ESRI ASCII Grid；`GlobeView.RasterLayers` 将栅格按透明度叠加在影像底图之上，
+  NODATA 自动透明；单波段支持 Gray/Terrain/Jet/CoolWarm 色带与 MinMax/Percentile/None 拉伸
+- **像素瓦片源**：新增 `IPixelTileSource`（异步），栅格合成直接返回像素，跳过 PNG 编解码往返；
+  `TileLoader` 直接等待异步像素源，不再额外占用线程池线程
+- **示例**：工具栏新增「加载矢量文件」「加载栅格文件」按钮；新增格式说明
+  [docs/gis-formats.md](docs/gis-formats.md)
+
+### 修复
+
+- KML：单个 `gx:Track` 因 `Descendants()` 不包含自身而被静默丢弃（`gx:MultiTrack` 反而正常），
+  已改为先解析自身再遍历嵌套轨迹
+- 未知投影不再静默按经纬度显示：GeoTIFF 的 `ProjectedCSTypeGeoKey`（EPSG）与 Shapefile `.prj`
+  中的兰伯特/阿尔伯斯等投影会抛出说明性异常，提示重投影或显式指定 `SourceCoordinateSystem`
+- Shapefile：`.dbf` 中已删除记录未占位，导致其后所有要素属性整体错位；现在保留占位与
+  `.shp` 记录号对齐
+- Shapefile：注册 `CodePagesEncodingProvider`，`.cpg` 指定 GBK/936 的中文属性不再乱码
+- GeoTIFF：`PixelIsPoint` + `ModelTransformation` 的半像素原点偏移符号错误（与
+  `ModelPixelScale+ModelTiepoint` 分支对齐）
+- World File 图像：`MaxSize` 未生效且缺少分配上限，现按步长降采样并给出超大图像错误提示
+- 跨 ±180° 经线的栅格不再静默空白：Bounds 按连续经度展开，瓦片交集判断与采样支持 ±360° 平移
+- `GlobeView.RasterLayers` 在 `Clear()`（Reset）时未退订属性事件，重复添加会产生双重订阅
+- 调整栅格图层透明度/显隐时复用同一个合成源，不再销毁并重建瓦片加载器与后台线程
+- 三维带孔多边形改用 `CombinedGeometry(Exclude)` 挖洞，避免贴地平线的自相交外环在 even-odd
+  规则下被误挖出假洞
+- 高斯-克吕格 6 度带中央经线与默认比例因子修正（6 度带 `zone×6-3`、GK 默认 k0=1.0）；
+  无法确定中央经线时显式报错而不是按 3 度带猜测
+- 栅格输出尺寸使用 64 位校验并设 512 MB 上限，防止异常文件造成 int 溢出或 OOM；
+  矢量文件超过 256 MB 时提前报错
+- `IPixelTileSource` 改为异步接口，消除每个瓦片额外占用一个线程池线程的问题
+- 三维交互：航向旋转后拖动方向错误。`Heading` 改为驱动相机绕观察中心公转（屏幕上方方位为
+  `-Heading`，与 3.0.0 旋向一致），倾斜轴始终与屏幕水平轴对齐；正俯视、倾斜与缩放下的画面
+  朝向一致，不再出现翻转或跳变（删除原先与公转方向相反的屏幕自转补偿）
+- 三维左键拖动与惯性：航向旋转后未按屏幕方向映射（旋转 90° 后左右拖动变成上下移动）。
+  现在先把屏幕拖动增量换算到地理东西/南北方向，`Heading = 0` 时与原映射完全等价
+- 视角复位：新增 `GlobeView.ResetView()`，同时恢复中心经纬度、缩放（相机高度）、俯仰角与航向角；
+  `JumpTo` 现在会取消进行中的飞行/惯性，复位后不会被旧动画继续拉走；示例「复位视角」按钮改用该 API
+
+### 文档
+
+- [docs/gis-formats.md](docs/gis-formats.md) 新增「Specifications, attribution and trademarks」：
+  逐格式列出公开规范来源（TIFF 6.0、GeoTIFF 1.1、RFC 7946、OGC KML 2.2、GPX、Esri Shapefile、
+  ASCII Grid、Snyder USGS PP 1395 等），声明所有解析器为独立实现、未包含 GDAL/PROJ/libtiff 代码，
+  并说明 Esri/Google/OGC 商标归属与无隶属关系；源文件顶部同步标注格式规范来源
+- 修正文档中 “no native dependencies” 的表述为 “no GDAL/PROJ or native GIS dependencies”
+
+### 变更
+
+- 版本号提升为 3.1.0
+
 ## [3.0.0] - 2026-11-17
 
 ### 变更（破坏性）

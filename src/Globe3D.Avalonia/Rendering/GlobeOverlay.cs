@@ -164,24 +164,33 @@ internal sealed class GlobeOverlay : Control
         if (!vector.IsVisible)
             return;
 
-        var ring = vector.BuildRing();
+        var rings = vector.BuildRings();
+        if (rings is not { Count: > 0 })
+            return;
+
+        var ring = rings[0];
         if (ring is not { Count: >= 2 })
             return;
+
+        IReadOnlyList<IReadOnlyList<GeoPoint>>? holes = null;
+        if (rings.Count > 1)
+            holes = rings.Skip(1).ToList();
 
         DrawGeoShape(context, camera, ring, vector.IsClosedRing, vector.Fill, vector.Stroke,
             vector.StrokeThickness, vector.DashStyle, vector.Label,
             ShowLabels && vector.ShowLabel && !string.IsNullOrEmpty(vector.Label), vector.LabelFontSize,
-            vector.LabelForeground, boldLabel: true, width, height);
+            vector.LabelForeground, boldLabel: true, width, height, holes);
     }
 
     /// <summary>
     /// 绘制一段经纬度几何：闭合环支持填充（镂空时 Fill 传 null）与描边，开放折线只描边。
     /// 三维模式按大圆插值并裁剪到可见半球；平面模式按经纬度投影并拆分裂到 ±180° 与视口矩形。
+    /// <paramref name="holes"/> 为孔洞环：只参与填充镂空，不描边。
     /// </summary>
     private void DrawGeoShape(DrawingContext context, OrbitCamera camera, IReadOnlyList<GeoPoint> points,
         bool closed, IBrush? fill, IBrush? stroke, double strokeThickness, IDashStyle? dashStyle,
         string? label, bool showLabel, double labelFontSize, IBrush labelForeground, bool boldLabel,
-        double width, double height)
+        double width, double height, IReadOnlyList<IReadOnlyList<GeoPoint>>? holes = null)
     {
         if (points.Count < 2)
             return;
@@ -198,24 +207,12 @@ internal sealed class GlobeOverlay : Control
         if (camera.IsFlat)
         {
             DrawFlatGeoShape(context, camera, points, closed, fill, pen, label, showLabel,
-                labelFontSize, labelForeground, boldLabel, width, height);
+                labelFontSize, labelForeground, boldLabel, width, height, holes);
             return;
         }
 
         // 顶点按大圆插值展开：三维坐标天然没有 ±180° 经线的接缝
-        var ring = new List<Vec3>(Math.Max(8, points.Count * 8));
-        if (closed)
-        {
-            for (var i = 0; i < points.Count; i++)
-                AppendArc(points[i], points[(i + 1) % points.Count], ring);
-        }
-        else
-        {
-            ring.Add(ToWorld(points[0]));
-            for (var i = 0; i < points.Count - 1; i++)
-                AppendArc(points[i], points[i + 1], ring);
-            ring.Add(ToWorld(points[^1]));
-        }
+        var ring = BuildWorldRing(points, closed);
 
         if (ring.Count < 2)
             return;
@@ -250,14 +247,33 @@ internal sealed class GlobeOverlay : Control
         if (!anyVisible)
             return;
 
-        // 填充：先裁剪到相机可见半球再投影，跨地平线的区域也能得到闭合多边形
+        // 填充：先裁剪到相机可见半球再投影，跨地平线的区域也能得到闭合多边形。
+        // 孔洞用 CombinedGeometry(Exclude) 从外环中扣除，外环保持非零环绕：
+        // 贴地平线的自相交外环在 even-odd 规则下可能被误挖洞
         List<Point>? fillPoints = null;
         if (closed && fill != null)
         {
             fillPoints = BuildFillPolygon(ring, camera, width, height);
             if (fillPoints != null)
             {
-                var geometry = BuildGeometry(fillPoints, closed: true);
+                var geometry = BuildGeometry([fillPoints]);
+
+                if (holes != null)
+                {
+                    foreach (var hole in holes)
+                    {
+                        if (hole.Count < 3)
+                            continue;
+                        var holeRing = BuildWorldRing(hole, closed: true);
+                        if (holeRing.Count < 3)
+                            continue;
+                        var holeShape = BuildFillPolygon(holeRing, camera, width, height);
+                        var holeGeometry = holeShape != null ? BuildGeometry([holeShape]) : null;
+                        if (geometry != null && holeGeometry != null)
+                            geometry = new CombinedGeometry(GeometryCombineMode.Exclude, geometry, holeGeometry);
+                    }
+                }
+
                 if (geometry != null)
                     context.DrawGeometry(fill, null, geometry);
             }
@@ -282,49 +298,61 @@ internal sealed class GlobeOverlay : Control
 
     /// <summary>
     /// 平面模式下的几何绘制：按经纬度线性展开（二维地图不需要大圆插值），
-    /// 跨 ±180° 经线的环拆成左右两段分别填充/描边。
+    /// 跨 ±180° 经线的环拆成左右两段分别填充/描边。孔洞环只参与填充镂空。
     /// </summary>
     private void DrawFlatGeoShape(DrawingContext context, OrbitCamera camera, IReadOnlyList<GeoPoint> points,
         bool closed, IBrush? fill, IPen? pen, string? label, bool showLabel, double labelFontSize,
-        IBrush labelForeground, bool boldLabel, double width, double height)
+        IBrush labelForeground, bool boldLabel, double width, double height,
+        IReadOnlyList<IReadOnlyList<GeoPoint>>? holes = null)
     {
         Point? labelAnchor = null;
         var bestCount = 0;
 
         if (closed)
         {
+            var outerShapes = new List<List<Point>>();
             foreach (var ring in BuildFlatRegionPolygons(points))
             {
-                var projected = new List<Point>(ring.Count);
-                foreach (var (lon, lat) in ring)
-                {
-                    if (!camera.ProjectGeo(new GeoPoint(lat, lon), width, height, out var sx, out var sy, out _))
-                        continue;
-                    projected.Add(new Point(sx, sy));
-                }
-
-                if (projected.Count < 3)
-                    continue;
-
-                var clipped = ClipPolygonToRect(projected, new Rect(-8d, -8d, width + 16d, height + 16d));
+                var clipped = ProjectFlatRing(ring, camera, width, height);
                 if (clipped.Count < 3)
                     continue;
 
-                if (fill != null)
-                {
-                    var geometry = BuildGeometry(clipped, closed: true);
-                    if (geometry != null)
-                        context.DrawGeometry(fill, null, geometry);
-                }
-
-                if (pen != null)
-                    DrawPolyline(context, pen, clipped, closed: true);
-
+                outerShapes.Add(clipped);
                 if (clipped.Count > bestCount && ComputeCentroid(clipped) is { } centroid)
                 {
                     bestCount = clipped.Count;
                     labelAnchor = centroid;
                 }
+            }
+
+            if (fill != null && outerShapes.Count > 0)
+            {
+                var fillShapes = new List<List<Point>>(outerShapes);
+                if (holes != null)
+                {
+                    foreach (var hole in holes)
+                    {
+                        if (hole.Count < 3)
+                            continue;
+
+                        foreach (var ring in BuildFlatRegionPolygons(hole))
+                        {
+                            var clipped = ProjectFlatRing(ring, camera, width, height);
+                            if (clipped.Count >= 3)
+                                fillShapes.Add(clipped);
+                        }
+                    }
+                }
+
+                var geometry = BuildGeometry(fillShapes);
+                if (geometry != null)
+                    context.DrawGeometry(fill, null, geometry);
+            }
+
+            if (pen != null)
+            {
+                foreach (var shape in outerShapes)
+                    DrawPolyline(context, pen, shape, closed: true);
             }
         }
         else
@@ -343,6 +371,23 @@ internal sealed class GlobeOverlay : Control
         if (showLabel && !string.IsNullOrEmpty(label) && labelAnchor is { } anchor)
             DrawTextWithShadow(context, label, anchor, labelFontSize, labelForeground,
                 boldLabel ? BoldTypeface : DefaultTypeface, centerAligned: true);
+    }
+
+    /// <summary>把平面模式的经纬度环投影到屏幕并裁剪到视口矩形。</summary>
+    private static List<Point> ProjectFlatRing(List<(double Lon, double Lat)> ring, OrbitCamera camera,
+        double width, double height)
+    {
+        var projected = new List<Point>(ring.Count);
+        foreach (var (lon, lat) in ring)
+        {
+            if (!camera.ProjectGeo(new GeoPoint(lat, lon), width, height, out var sx, out var sy, out _))
+                continue;
+            projected.Add(new Point(sx, sy));
+        }
+
+        return projected.Count < 3
+            ? []
+            : ClipPolygonToRect(projected, new Rect(-8d, -8d, width + 16d, height + 16d));
     }
 
     private static IReadOnlyList<GeoPoint> AsReadOnly(IList<GeoPoint> points) =>
@@ -758,20 +803,47 @@ internal sealed class GlobeOverlay : Control
             context.DrawLine(pen, points[^1], points[0]);
     }
 
-    private static Geometry? BuildGeometry(List<Point> points, bool closed)
+    /// <summary>把几何顶点按大圆插值展开成三维球面点；闭合环首尾自动相接。</summary>
+    private static List<Vec3> BuildWorldRing(IReadOnlyList<GeoPoint> points, bool closed)
     {
-        if (points.Count < 3)
+        var ring = new List<Vec3>(Math.Max(8, points.Count * 8));
+        if (closed)
+        {
+            for (var i = 0; i < points.Count; i++)
+                AppendArc(points[i], points[(i + 1) % points.Count], ring);
+        }
+        else
+        {
+            ring.Add(ToWorld(points[0]));
+            for (var i = 0; i < points.Count - 1; i++)
+                AppendArc(points[i], points[i + 1], ring);
+            ring.Add(ToWorld(points[^1]));
+        }
+
+        return ring;
+    }
+
+    /// <summary>
+    /// 组合多个屏幕多边形为几何。单环使用非零环绕（跨地平线裁剪后的自相交不会产生洞）；
+    /// 多环（含孔洞）使用 even-odd 规则，孔洞才能被正确挖除。
+    /// </summary>
+    private static Geometry? BuildGeometry(List<List<Point>> shapes)
+    {
+        var valid = shapes.Where(shape => shape.Count >= 3).ToList();
+        if (valid.Count == 0)
             return null;
 
         var geometry = new StreamGeometry();
         using (var ctx = geometry.Open())
         {
-            // 非零环绕：跨地平线裁剪后可能出现自相交投影，避免 even-odd 规则产生孔洞
-            ctx.SetFillRule(FillRule.NonZero);
-            ctx.BeginFigure(points[0], true);
-            for (var i = 1; i < points.Count; i++)
-                ctx.LineTo(points[i]);
-            ctx.EndFigure(closed);
+            ctx.SetFillRule(valid.Count > 1 ? FillRule.EvenOdd : FillRule.NonZero);
+            foreach (var shape in valid)
+            {
+                ctx.BeginFigure(shape[0], true);
+                for (var i = 1; i < shape.Count; i++)
+                    ctx.LineTo(shape[i]);
+                ctx.EndFigure(true);
+            }
         }
 
         return geometry;

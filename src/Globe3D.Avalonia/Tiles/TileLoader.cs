@@ -1,12 +1,8 @@
 using System.Collections.Concurrent;
-using System.Runtime.InteropServices;
-using Avalonia;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 
 namespace Globe3D.Avalonia;
 
-/// <summary>解码后的瓦片像素数据（BGRA8888，预乘 alpha）。</summary>
+/// <summary>解码后的瓦片像素数据（RGBA8888，非预乘 alpha，行优先）。</summary>
 public sealed class DecodedTile
 {
     public required TileId Id { get; init; }
@@ -199,14 +195,22 @@ public sealed class TileLoader : IDisposable
         }
     }
 
-    private bool IsCovered(TileId id, TileSourceInfo info)
+    private static bool IsCovered(TileId id, TileSourceInfo info)
     {
         if (info.Bounds is not { } bounds)
             return true;
 
         var tile = id.GetGeoBounds();
-        return tile.East >= bounds.West && tile.West <= bounds.East
-                                       && tile.North >= bounds.South && tile.South <= bounds.North;
+
+        // 跨 ±180° 经线的栅格 bounds 可能写作 170..190：把瓦片平移一个周期后再判断
+        for (var shift = -360d; shift <= 360d; shift += 360d)
+        {
+            if (tile.East >= bounds.West + shift && tile.West <= bounds.East + shift
+                                                && tile.North >= bounds.South && tile.South <= bounds.North)
+                return true;
+        }
+
+        return false;
     }
 
     private bool IsStale(TileId id) =>
@@ -284,14 +288,18 @@ public sealed class TileLoader : IDisposable
 
             try
             {
-                var data = await _source.GetTileAsync(id, token).ConfigureAwait(false);
-                if (data == null || data.Length == 0)
+                DecodedTile? decoded;
+                if (_source is IPixelTileSource pixelSource)
                 {
-                    _failed[id] = Environment.TickCount64;
-                    continue;
+                    // 像素源直接在内存中合成，跳过图像编解码
+                    decoded = await pixelSource.GetTilePixelsAsync(id, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    var data = await _source.GetTileAsync(id, token).ConfigureAwait(false);
+                    decoded = data is { Length: > 0 } ? TileImageCodec.Decode(id, data) : null;
                 }
 
-                var decoded = Decode(id, data);
                 if (decoded == null)
                 {
                     _failed[id] = Environment.TickCount64;
@@ -314,51 +322,6 @@ public sealed class TileLoader : IDisposable
                 _inFlight.TryRemove(id, out _);
                 _wantedAt.TryRemove(id, out _);
             }
-        }
-    }
-
-    private static DecodedTile? Decode(TileId id, byte[] data)
-    {
-        try
-        {
-            using var stream = new MemoryStream(data, writable: false);
-            using var bitmap = new Bitmap(stream);
-            var size = bitmap.PixelSize;
-            if (size.Width <= 0 || size.Height <= 0)
-                return null;
-
-            var stride = size.Width * 4;
-            var pixels = new byte[stride * size.Height];
-            var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-            try
-            {
-                bitmap.CopyPixels(new PixelRect(0, 0, size.Width, size.Height),
-                    handle.AddrOfPinnedObject(), pixels.Length, stride);
-            }
-            finally
-            {
-                handle.Free();
-            }
-
-            // OpenGL ES 3.0 核心不支持 GL_BGRA 上传，统一转为 RGBA 通道顺序
-            var format = bitmap.Format;
-            if (format is null || format == PixelFormat.Bgra8888)
-            {
-                for (var i = 0; i + 3 < pixels.Length; i += 4)
-                    (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
-            }
-
-            return new DecodedTile
-            {
-                Id = id,
-                Pixels = pixels,
-                Width = size.Width,
-                Height = size.Height
-            };
-        }
-        catch
-        {
-            return null;
         }
     }
 

@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Markup.Xaml;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Globe3D.Avalonia;
 using System.Globalization;
@@ -298,6 +299,36 @@ public partial class MainWindow : Window
                 Program.Log($"[ZOOM] pitch55 level={Globe.GetZoomLevel():0.00} " +
                             $"alt={Globe.Altitude / 1000d:0}km");
             }, TimeSpan.FromSeconds(9.5));
+        }
+        else if (args.Contains("--reset-test"))
+        {
+            // 视角复位回归：先制造非复位状态（航向、俯仰、缩放与进行中的飞行），
+            // 再调用 ResetView，验证中心/缩放/方向全部复位，且旧飞行不会把镜头拉走
+            DispatcherTimer.RunOnce(() =>
+            {
+                Globe.Pitch = 45d;
+                Globe.Heading = 60d;
+                Globe.ZoomToLevel(7d);
+                Globe.FlyTo(10d, 10d, 2_000_000d, TimeSpan.FromSeconds(6));
+                Program.Log($"[RESET] before lat={Globe.CenterLatitude:0.00} lon={Globe.CenterLongitude:0.00} " +
+                            $"alt={Globe.Altitude:0} pitch={Globe.Pitch:0} heading={Globe.Heading:0} " +
+                            $"zoom={Globe.GetZoomLevel():0.00}");
+            }, TimeSpan.FromSeconds(2));
+
+            DispatcherTimer.RunOnce(() =>
+            {
+                Globe.ResetView(33d, 108d, 9_500_000d);
+                Program.Log($"[RESET] after lat={Globe.CenterLatitude:0.00} lon={Globe.CenterLongitude:0.00} " +
+                            $"alt={Globe.Altitude:0} pitch={Globe.Pitch:0} heading={Globe.Heading:0} " +
+                            $"zoom={Globe.GetZoomLevel():0.00}");
+            }, TimeSpan.FromSeconds(2.6));
+
+            DispatcherTimer.RunOnce(() =>
+            {
+                Program.Log($"[RESET] settle lat={Globe.CenterLatitude:0.00} lon={Globe.CenterLongitude:0.00} " +
+                            $"alt={Globe.Altitude:0} pitch={Globe.Pitch:0} heading={Globe.Heading:0} " +
+                            $"zoom={Globe.GetZoomLevel():0.00}");
+            }, TimeSpan.FromSeconds(4.2));
         }
         else if (args.Contains("--view-api-test"))
         {
@@ -962,9 +993,8 @@ public partial class MainWindow : Window
 
         this.FindControl<Button>("ResetButton")!.Click += (_, _) =>
         {
-            Globe.JumpTo(33d, 108d, 9_500_000d);
-            Globe.Pitch = 0d;
-            Globe.Refresh();
+            // 同时复位中心坐标、缩放、俯仰与航向（东西南北方向）
+            Globe.ResetView(33d, 108d, 9_500_000d);
         };
 
         this.FindControl<Button>("FlyButton")!.Click += (_, _) =>
@@ -1054,6 +1084,49 @@ public partial class MainWindow : Window
             hintText.Text = "已清除全部测量结果";
         };
 
+        // GIS 矢量图层：GeoJSON / KML / KMZ / GPX / Shapefile / CSV
+        this.FindControl<Button>("GisVectorButton")!.Click += async (_, _) =>
+        {
+            var path = await PickFileAsync("加载矢量数据",
+                ["*.geojson", "*.json", "*.kml", "*.kmz", "*.gpx", "*.shp", "*.csv", "*.txt"]);
+            if (path == null)
+                return;
+
+            try
+            {
+                var layer = await GlobeLayer.LoadAsync(path);
+                Globe.Layers.Add(layer);
+                hintBorder.IsVisible = true;
+                hintText.Text = $"矢量图层：{layer.Name}（点 {layer.Markers.Count}，线/面 {layer.Vectors.Count}）";
+            }
+            catch (Exception ex)
+            {
+                hintBorder.IsVisible = true;
+                hintText.Text = "加载矢量数据失败：" + ex.Message;
+            }
+        };
+
+        // GIS 栅格图层：GeoTIFF / 配准图像 / ASCII Grid，叠加在底图之上
+        this.FindControl<Button>("GisRasterButton")!.Click += async (_, _) =>
+        {
+            var path = await PickFileAsync("加载栅格数据",
+                ["*.tif", "*.tiff", "*.asc", "*.png", "*.jpg", "*.jpeg", "*.bmp"]);
+            if (path == null)
+                return;
+
+            try
+            {
+                var layer = await Globe.AddRasterLayerAsync(path);
+                hintBorder.IsVisible = true;
+                hintText.Text = $"栅格图层：{layer.Name}（{layer.Raster?.Width}×{layer.Raster?.Height}）";
+            }
+            catch (Exception ex)
+            {
+                hintBorder.IsVisible = true;
+                hintText.Text = "加载栅格数据失败：" + ex.Message;
+            }
+        };
+
         Globe.MeasurementCompleted += (_, e) =>
         {
             hintBorder.IsVisible = true;
@@ -1062,6 +1135,18 @@ public partial class MainWindow : Window
                         $"points={e.Measurement.Points.Count} area={e.Measurement.AreaSquareMeters:0}" +
                         $" length={e.Measurement.LengthMeters:0}");
         };
+    }
+
+    private async Task<string?> PickFileAsync(string title, string[] patterns)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            FileTypeFilter = [new FilePickerFileType(title) { Patterns = patterns }]
+        });
+
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 
     private void ZoomByLevel(double delta)

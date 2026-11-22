@@ -724,8 +724,16 @@ internal sealed partial class GlobeSurface
     private static bool IntersectsBounds(TileId id, GeoBounds bounds)
     {
         var tile = id.GetGeoBounds();
-        return tile.East >= bounds.West && tile.West <= bounds.East
-                                        && tile.North >= bounds.South && tile.South <= bounds.North;
+
+        // 跨 ±180° 经线的栅格 bounds 可能写作 170..190：把 bounds 平移一个周期后再判断
+        for (var shift = -360d; shift <= 360d; shift += 360d)
+        {
+            if (tile.East >= bounds.West + shift && tile.West <= bounds.East + shift
+                                                 && tile.North >= bounds.South && tile.South <= bounds.North)
+                return true;
+        }
+
+        return false;
     }
 
     private void AddTileDrawItem(TileId id, double importance)

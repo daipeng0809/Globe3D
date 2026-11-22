@@ -75,6 +75,19 @@ public interface ITileSource
     Task<byte[]?> GetTileAsync(TileId id, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// 可直接生成解码像素的瓦片源。实现该接口后，加载器跳过图像编解码，
+/// 适合在内存中合成像素的源（如栅格叠加、程序化底图）。
+/// </summary>
+public interface IPixelTileSource : ITileSource
+{
+    /// <summary>
+    /// 获取已解码的瓦片像素（RGBA8888，非预乘 alpha，行优先）；无数据时返回 null。
+    /// 该方法在后台线程调用，实现需保证线程安全；异步实现可直接等待底层数据源。
+    /// </summary>
+    Task<DecodedTile?> GetTilePixelsAsync(TileId id, CancellationToken cancellationToken = default);
+}
+
 /// <summary>瓦片加载失败/缺失的判定结果。</summary>
 public enum TileFetchStatus
 {

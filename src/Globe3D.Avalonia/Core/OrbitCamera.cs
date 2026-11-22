@@ -23,7 +23,11 @@ public sealed class OrbitCamera
     /// </summary>
     public double Pitch { get; set; }
 
-    /// <summary>航向角（度），绕视线方向旋转画面。</summary>
+    /// <summary>
+    /// 航向角（度）。倾斜时驱动相机绕观察中心公转（改变相机方位），屏幕上方对应的地面方位为
+    /// -Heading（与 3.0.0 的旋向一致）；因此上下拖动始终沿屏幕竖直方向倾斜、左右拖动沿屏幕
+    /// 水平方向旋转。正俯视时同样生效。
+    /// </summary>
     public double Heading { get; set; }
 
     /// <summary>垂直视场角（度）。</summary>
@@ -130,33 +134,29 @@ public sealed class OrbitCamera
         var cosP = (float)Math.Cos(orbitAngle);
         var sinP = (float)Math.Sin(orbitAngle);
 
+        // Heading 驱动相机绕中心公转（方位角）：倾斜时相机轨道方向跟随屏幕朝向，
+        // 上下拖动才会始终沿屏幕竖直方向倾斜，而不是在航向旋转 90° 后变成左右倾斜。
+        // 方位取负号，使画面旋向与 3.0.0 的屏幕自转保持一致。
+        var azimuthRad = -(float)(Heading * MathUtil.DegToRad);
+        var cosA = MathF.Cos(azimuthRad);
+        var sinA = MathF.Sin(azimuthRad);
+        var orbitalNorth = north * cosA + east * sinA;
+
         var d = (float)Distance;
-        Position = (target * cosP - north * sinP) * d;
+        Position = (target * cosP - orbitalNorth * sinP) * d;
 
         var forward = Vec3.Normalize(target - Position);
         if (forward.LengthSquared < 1e-12f)
             forward = -target;
 
-        Vec3 right;
-        if (MathF.Abs(Vec3.Dot(forward, target)) > 0.995f)
-        {
-            // 接近正俯视：屏幕上方对齐正北
-            right = east;
-        }
-        else
-        {
-            right = Vec3.Normalize(Vec3.Cross(forward, target));
-        }
+        // 屏幕基向量直接由轨道方位构造：right 与 orbitalNorth 垂直，
+        // 任意 Pitch（含正俯视）下倾斜轴都与屏幕水平轴对齐，
+        // 且正俯视时同样能表达航向旋转，无需额外的屏幕自转
+        var right = Vec3.Cross(orbitalNorth, target);
+        right = right.LengthSquared < 1e-12f ? east : Vec3.Normalize(right);
 
         var up = Vec3.Normalize(Vec3.Cross(right, forward));
         right = Vec3.Normalize(Vec3.Cross(forward, up));
-
-        if (Math.Abs(Heading) > 1e-6d)
-        {
-            var rot = Mat4.RotationAxis(forward, -(float)(Heading * MathUtil.DegToRad));
-            right = TransformDirection(rot, right);
-            up = TransformDirection(rot, up);
-        }
 
         Forward = forward;
         Right = right;
@@ -542,13 +542,5 @@ public sealed class OrbitCamera
         NearPlane = 0.01f;
         FarPlane = 10f;
         View = Projection = ViewProjection = Mat4.Identity;
-    }
-
-    private static Vec3 TransformDirection(in Mat4 m, in Vec3 v)
-    {
-        return new Vec3(
-            m[0] * v.X + m[4] * v.Y + m[8] * v.Z,
-            m[1] * v.X + m[5] * v.Y + m[9] * v.Z,
-            m[2] * v.X + m[6] * v.Y + m[10] * v.Z);
     }
 }
