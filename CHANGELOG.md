@@ -3,7 +3,7 @@
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [3.2.0] - 2026-11-26
 
 ### 新增
 
@@ -52,6 +52,34 @@
   含已剔除的旧数据），`GetMotionDiagnostics` / `GetMotionPerformanceSnapshot` 会高估实例数
 - 压力/基准日志的 FPS 改为按两次日志之间的渲染帧数计算：共享采样窗口被状态栏定时器重置时，
   `GetPerformanceSnapshot().FramesPerSecond` 会因窗口过短显示 0
+- 运动 billboard 在 GL 上下文销毁或渲染异常时不归还在途帧：帧池仅 4 个槽位，约 4 次
+  重建（窗口重新挂载、Tab 切换）后 `RentMotionFrame` 一直失败，图标静默永久停更；
+  现在上下文销毁、渲染异常与丢弃旧帧都会把帧标记为可复用
+- 运动 billboard 在路径端点朝向退化：`Loop = None` 播完（进度永久为 1）、`Seek(1)` 或
+  PingPong 端点暂停时，前向采样点与当前位置重合，顶点着色器退化为固定角，图标朝屏幕正上方；
+  现在端点改用反方向的点关于当前位置反射，两个后端在端点都保持线路切线
+- 热力图单点核的遍历上限改为“覆盖像元面积”语义（约 256×256）：原先只限制半径方向的
+  像元数，实际内层循环可达上千万次/点；超限时自动放大像元（`RadiusMeters` 相对
+  `CellSizeMeters` 过大不再轻易报错），文档同步说明
+- 热力图外扩量与自适应放大后的核半径一致，`MaxDimension` / 总像元 / 核覆盖触发的
+  像元放大不会再让边缘的热力核被栅格边界裁成直边
+- 同一图层实例被重复加入 `Layers` 时，移除其中一个副本不再误退订事件（图层显隐、
+  内容变更与运动元素订阅保持有效，直到最后一个副本移除）
+- `GlobeMotionElement` / `HitTestMotion` 的文档注释与 GL billboard 实现对齐（不再描述为
+  “当前仅叠加层、后续再切换”，命中测试明确为按当前相机实时投影）
+
+### 文档
+
+- 新增 [docs/heatmap.md](docs/heatmap.md)：热力图参数、权重与固定色阶、跨 ±180° 数据、
+  线程与性能建议、实时更新与色带对比示例，并从中英文 README 与
+  [docs/gis-formats.md](docs/gis-formats.md) 链接
+- [docs/motion-path.md](docs/motion-path.md) 补充多元素图层、速度控制、PingPong 往返、
+  点击交互、动态换路径/图标、轨迹回放与叠加层/GL 后端对比等示例；中英文 README 的
+  运动图层与热力图片段补充可直接运行的示例
+
+### 变更
+
+- 版本号提升为 3.2.0
 
 ## [3.1.0] - 2026-11-22
 

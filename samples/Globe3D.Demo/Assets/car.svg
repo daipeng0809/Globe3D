@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- 俯视小车，车头朝上（ScreenTangent 模式下上方对齐前进方向） -->
+  <rect x="17" y="6" width="30" height="52" rx="13" fill="#2F6FEB" stroke="#0B1B33" stroke-width="2"/>
+  <rect x="20" y="4" width="24" height="6" rx="3" fill="#1B2A44"/>
+  <rect x="20" y="54" width="24" height="6" rx="3" fill="#1B2A44"/>
+  <path d="M22 16 Q22 11 27 11 L37 11 Q42 11 42 16 L42 21 L22 21 Z" fill="#BFE6FF"/>
+  <rect x="22" y="23" width="20" height="17" rx="4" fill="#1B2A44"/>
+  <path d="M22 43 L42 43 L42 48 Q42 53 37 53 L27 53 Q22 53 22 48 Z" fill="#BFE6FF"/>
+  <rect x="11" y="13" width="7" height="13" rx="3" fill="#0A0F17"/>
+  <rect x="46" y="13" width="7" height="13" rx="3" fill="#0A0F17"/>
+  <rect x="11" y="40" width="7" height="13" rx="3" fill="#0A0F17"/>
+  <rect x="46" y="40" width="7" height="13" rx="3" fill="#0A0F17"/>
+  <circle cx="25" cy="9" r="2.6" fill="#FFE8A3"/>
+  <circle cx="39" cy="9" r="2.6" fill="#FFE8A3"/>
+  <rect x="22" y="57" width="7" height="3" rx="1.5" fill="#FF6B5A"/>
+  <rect x="35" y="57" width="7" height="3" rx="1.5" fill="#FF6B5A"/>
+</svg>

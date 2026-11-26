@@ -827,6 +827,14 @@ public partial class GlobeView : Panel
         if (!_attachedLayers.Remove(layer))
             return;
 
+        // 同一图层实例被重复加入 Layers 时，移除一个副本不应退订事件：
+        // 保留挂接，等最后一个副本移除时再退订
+        if (Layers.Contains(layer))
+        {
+            _attachedLayers.Add(layer);
+            return;
+        }
+
         layer.PropertyChanged -= OnLayerPropertyChanged;
         layer.Markers.CollectionChanged -= OnLayerContentChanged;
         layer.Regions.CollectionChanged -= OnLayerContentChanged;

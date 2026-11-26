@@ -26,6 +26,8 @@
   - [添加标记、区域与标注](#添加标记区域与标注)
   - [矢量图形与测量工具](#矢量图形与测量工具)
   - [GIS 数据图层](#gis-数据图层)
+  - [运动图层](#运动图层)
+  - [热力图](#热力图)
   - [图片图标标记](#图片图标标记)
   - [相机控制](#相机控制)
   - [缩放级别](#缩放级别)
@@ -88,13 +90,13 @@
 ## 安装
 
 ```bash
-dotnet add package Globe3D.Avalonia --version 3.1.0
+dotnet add package Globe3D.Avalonia --version 3.2.0
 ```
 
 或直接在工程中引用：
 
 ```xml
-<PackageReference Include="Globe3D.Avalonia" Version="3.1.0" />
+<PackageReference Include="Globe3D.Avalonia" Version="3.2.0" />
 ```
 
 XAML 命名空间：
@@ -324,8 +326,130 @@ var motionStats = globe.GetMotionPerformanceSnapshot();
 ```
 
 图标素材默认“上方”为前进方向，车头朝右的素材用 `IconForwardOffsetDegrees = -90` 校正。
-路径插值、朝向模式、播放控制、命中测试与性能说明见
+一个图层可以放任意多个运动元素，它们共用控件的动画时钟，可设置不同的速度与循环方式：
+
+```csharp
+// 车队：同一线路、不同速度与起始进度
+var fleet = new GlobeLayer("车队");
+fleet.Motions.Add(new GlobeMotionElement
+{
+    Name = "货车 A",
+    Path = path,
+    ImagePath = @"Assets\car.svg",
+    SpeedMetersPerSecond = 12.5,          // 按速度计算时长（覆盖 Duration）
+    IconForwardOffsetDegrees = -90,       // 素材车头朝右
+    Loop = GlobeMotionLoop.PingPong        // 往返播放
+});
+fleet.Motions.Add(new GlobeMotionElement
+{
+    Name = "无人机 B",
+    Path = path,
+    ImagePath = @"Assets\radar.svg",
+    Size = 26,
+    Duration = TimeSpan.FromSeconds(40),
+    Orientation = GlobeMotionOrientation.NorthUp
+});
+fleet.Motions[1].Seek(0.35);                // 从 35% 处开始
+fleet.Motions[0].Play();
+fleet.Motions[1].Play();
+
+// 点击暂停/继续，并读取当前位置
+globe.MotionClicked += (_, e) =>
+{
+    var element = e.Element;
+    if (element.IsPlaying) element.Pause(); else element.Play();
+    var distance = element.Progress * element.Path.LengthMeters;
+    var position = element.Path.GetPosition(distance, out var bearing);
+    Console.WriteLine($"{element.Name} 位于 {position}，航向 {bearing:0}°");
+};
+
+// 轨迹回放：按真实速度播放录制的点列
+var track = new GlobeMotionPath().AddPoints(recordedPoints);   // GeoPoint 列表
+track.Closed = true;                                           // 末点回到首点
+var replayer = new GlobeMotionElement
+{
+    Name = "轨迹回放",
+    Path = track,
+    ImagePath = @"Assets\pin.png",
+    SpeedMetersPerSecond = 8.0,
+    Loop = GlobeMotionLoop.None,                              // 到终点停止
+    Orientation = GlobeMotionOrientation.ScreenTangent
+};
+replayer.Completed += (_, _) => Console.WriteLine("已到达终点");
+fleet.Motions.Add(replayer);
+
+// 运行中替换路径或图标后需要 Refresh()
+track.AddPoint(31.22, 121.52);
+replayer.Path = track;
+globe.Refresh();
+```
+
+路径插值、朝向模式、播放控制、命中测试、性能与后端选择见
 [docs/motion-path.md](docs/motion-path.md)（英文）。
+
+### 热力图
+
+带权重的点数据会先栅格化为平滑密度场，再经色带映射为 `GeoRaster`，走与 GIS 栅格完全相同的
+叠加路径，因此透明度、显隐与瓦片合成行为一致：
+
+```csharp
+// 1) 最简：所有点权重为 1
+var cities = new[]
+{
+    new GeoPoint(39.9042, 116.4074),
+    new GeoPoint(31.2304, 121.4737),
+    new GeoPoint(23.1291, 113.2644)
+};
+var layer = globe.AddHeatmapLayer(cities, new HeatmapRasterOptions
+{
+    RadiusMeters = 120_000,   // 单点影响半径（Web 墨卡托米）
+    CellSizeMeters = 4_000,   // 密度网格像元
+    Opacity = 0.8
+});
+layer.Opacity = 0.7;          // 与栅格图层一样控制叠加透明度
+
+// 2) 加权点：权重越大，密度贡献越高
+var weighted = new[]
+{
+    new HeatmapPoint(new GeoPoint(39.9042, 116.4074), weight: 1.0),
+    new HeatmapPoint(new GeoPoint(39.99, 116.30),   weight: 0.4),
+    new HeatmapPoint(new GeoPoint(39.85, 116.50),   weight: 2.5)
+};
+globe.AddHeatmapLayer(weighted, new HeatmapRasterOptions
+{
+    RadiusMeters = 40_000,
+    CellSizeMeters = 1_000,
+    MaxDensity = 6.0,          // 固定色阶，便于与其它热力图对比
+    ColorRamp = GeoRasterColorRamp.CoolWarm,
+    SmoothPasses = 3,
+    MinDensity = 0.05
+}, "北京热点");
+
+// 3) 数据或参数变化时原地重建
+layer.Raster = HeatmapRasterBuilder.Build(weighted, new HeatmapRasterOptions { RadiusMeters = 80_000 });
+
+// 4) 大数据量在线程池构建，再赋回图层
+var built = await Task.Run(() => HeatmapRasterBuilder.Build(largePointSet, options));
+layer.Raster = built;
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `RadiusMeters` | 20 000 | 单点影响半径（Web 墨卡托米；地面半径约为该值乘 cos 纬度） |
+| `CellSizeMeters` | 1 000 | 密度网格像元边长；受 `MaxDimension`、800 万像元与单点核上限约束自动放大 |
+| `MaxDimension` | 2 048 | 输出栅格长边上限（32-4096） |
+| `SmoothPasses` | 2 | 可分离 3×3 高斯平滑次数，0 表示不平滑 |
+| `MaxDensity` | `null` | 固定归一化上限；为空或非正数时按数据峰值自动归一化 |
+| `MinDensity` | 0.02 | 低于该归一化密度的像元保持透明 |
+| `Opacity` | 0.85 | 密度峰值处的最大不透明度 |
+| `ColorRamp` | `Jet` | `Gray` / `Terrain` / `Jet` / `CoolWarm` |
+
+- 点先投影到 Web 墨卡托，并围绕第一个有效点展开经度：跨 ±180° 的数据会得到连续网格
+  （如 170..190），不会拉成整世界宽的栅格；采样与瓦片剔除都支持 ±360° 平移，两侧均可显示。
+- `Build` 为纯 CPU 计算（每点约 π(r/cell)² 个像元的核）；大数据量请放到后台线程构建后
+  再赋值；单点核覆盖面积有上限（约 256×256 像元），超出时自动放大像元。
+- 经纬度与权重必须为有限值；非正权重与非法点会被跳过，没有任何有效点时抛 `ArgumentException`。
+- 跨经线数据、共享色阶、实时更新与更多示例见 [docs/heatmap.md](docs/heatmap.md)（英文）。
 
 ### 图片图标标记
 
@@ -590,7 +714,7 @@ globe.TileSource = new CompositeTileSource(
 | 右键拖拽 | 倾斜与航向 |
 | 滚轮 | 缩放（受 `MinAltitude` / `MaxAltitude` 与 `MinZoomLevel` / `MaxZoomLevel` 约束） |
 | 双击 | 飞行到点击位置 |
-| 单击 | 拾取最近的标记点，或返回地表经纬度 |
+| 单击 | 优先拾取运动图标，其次是最近的标记点，否则返回地表经纬度 |
 | 测量工具 | 左键单击落点；距离/多边形双击或右键完成；圆形/方形第二次单击完成；Esc 取消草稿（需控件持有键盘焦点，点击地球后获得） |
 | 比例尺 | `ShowScaleBar` 开启后按当前相机自动换算为 1/2/5×10^n 的整齐刻度（m / km） |
 | 鼠标悬停 | 靠近开启提示的标记点时高亮并在鼠标旁显示内容 |
@@ -623,7 +747,11 @@ globe.TileSource = new CompositeTileSource(
 | `ActiveTool` | GlobeTool | None | 测量工具：距离、多边形/圆形/方形面积 |
 | `Measurements` | IReadOnlyList&lt;GlobeMeasurement&gt; | 空 | 已完成的测量结果 |
 | `ShowPerformancePanel` | bool | false | 显示性能面板（帧率、刷新率、瓦片与 IO 统计） |
-| `Layers` | AvaloniaList&lt;GlobeLayer&gt; | 空 | 图层集合，XAML 默认内容 |
+| `MotionRenderMode` | GlobeMotionRenderMode | Auto | 运动图标后端：Overlay / Billboard；Auto 按阈值切换 |
+| `BillboardThreshold` | int | 256 | Auto 模式切到 GL billboard 的可见运动元素数 |
+| `MotionStaggerFrames` | int | 3 | 相机静止时的 billboard 错帧周期，1 为每帧全量重采样 |
+| `RasterLayers` | AvaloniaList&lt;GlobeRasterLayer&gt; | 空 | 栅格/热力图叠加层集合 |
+| `Layers` | AvaloniaList&lt;GlobeLayer&gt; | 空 | 图层集合，XAML 默认内容（含标记/区域/矢量/标注/运动元素） |
 
 ## 技术说明
 
@@ -647,6 +775,13 @@ globe.TileSource = new CompositeTileSource(
   因此三维倾斜视角与平面模式的刻度都随相机变化
 - 极区：墨卡托纬度截断在 ±85.05°，最北/最南一行把到极点的空隙摊到整行几何上，
   正对极点俯视时不会露出没有几何的圆盘状空洞
+- 运动图层：动画时钟在 `DispatcherTimer`（约 16 ms）上推进路径进度与世界坐标，
+  屏幕投影与朝向在渲染时按当前相机计算；`Auto` 在可见元素达到 `BillboardThreshold` 且
+  GLES 3.0 可用时切到实例化 billboard（顶点着色器完成投影/裁剪/切线旋转，按图标纹理分批），
+  相机静止时按 `MotionStaggerFrames` 错帧重采样；平面模式或 GL 未就绪时回退 2D 叠加层
+- 热力图：点先投影到 Web 墨卡托并按首个点展开经度，紧支撑四次核栅格化 + 可分离平滑，
+  再按密度归一化映射到色带与 alpha；输出为普通 `GeoRaster`，走与 GeoTIFF 相同的瓦片合成路径，
+  跨 ±180° 的瓦片采样与剔除支持 ±360° 平移
 - 文字与图标由 Avalonia 矢量绘制叠加在 GL 表面之上，中文渲染质量高且可避让
 - 图片图标按路径懒加载并缓存（有容量上限的 LRU，默认 64；文件时间/大小变化后自动重读）；
   SVG 由内置的 `SvgMarkerImage` 解析成 Avalonia `Geometry` 后**每帧矢量绘制**，
@@ -686,11 +821,16 @@ globe.TileSource = new CompositeTileSource(
   不随 Web 墨卡托的纬度拉伸变化
 - 多边形面积按较小一侧（≤ 2πR²）报告：包住极点或超过半球的多边形会得到其余面积；
   距离/面积使用球面而非 WGS84 椭球，典型场景误差约 0.5%
+- 运动元素不绘制文字：需要标签时请在同一位置放 `GlobeLabel` 或带标签的标记点（billboard
+  后端不绘制任何文字）；billboard 按图标纹理分批且不按深度排序，大量半透明图标重叠时
+  按绘制顺序混合；深度按图标中心采样，贴近地平线的图标可能与球面边缘重叠少量像素
+- 热力图在 Web 墨卡托网格上生成，高纬度地区的地面影响半径约为设定值乘 cos(纬度)；
+  数据自然跨度超过 180° 时按首个点的最短弧展开，栅格可能比数据本身宽、分辨率相应降低
 
 ## 示例工程
 
 `samples/Globe3D.Demo` 展示影像瓦片、城市标记、图片图标、三维高空标记、区域、矢量图形、
-比例尺与测量工具的完整用法：
+比例尺与测量工具、GIS 数据图层、点数据热力图与运动图层的完整用法：
 
 ### 配置自己的地图密钥
 
@@ -741,9 +881,11 @@ dotnet run --project samples/Globe3D.Demo -- --vector-seam-test       # 平面�
 
 界面右上角的「底图」按钮可在本地 MBTiles、星图地球与天地图之间轮换；「性能面板」按钮控制
 左上角性能 HUD 的开关；「平面模式」按钮在二维 Web 墨卡托平面与三维地球之间切换。第二行工具栏
-提供比例尺、矢量图层显隐，以及距离/多边形/圆形/方形测量与清除；「缩小/放大」按缩放级别平滑缩放。状态栏会显示当前帧的层级范围、
+提供比例尺、矢量图层显隐，以及距离/多边形/圆形/方形测量与清除；「热力图示例」「运动示例」
+按钮演示新增的叠加图层，另有「压力：1k/10k」「基准：10k·60Hz」按钮输出运动性能日志；
+「缩小/放大」按缩放级别平滑缩放。状态栏会显示当前帧的层级范围、
 绘制瓦片数、纹理数与失败数，demo.log 中还会记录各层级的瓦片分布、图标解码结果、测量结果与
-命中回归结果，以及 `[GEODESY]` 测地线数值。
+命中回归结果，以及 `[GEODESY]`、`[HEATMAP]`、`[MOTION]`、`[MOTION-STRESS]` 等数值。
 
 ## Native AOT 与裁剪
 
@@ -786,7 +928,7 @@ PNG/JPG/GIF/SVG 图标、区域与标注、标记悬停与命中回归、性能�
 dotnet pack src/Globe3D.Avalonia/Globe3D.Avalonia.csproj -c Release
 
 # 发布到 nuget.org（需要先配置 API Key）
-dotnet nuget push src/Globe3D.Avalonia/bin/Release/Globe3D.Avalonia.3.0.0.nupkg \
+dotnet nuget push src/Globe3D.Avalonia/bin/Release/Globe3D.Avalonia.3.2.0.nupkg \
     --api-key $NUGET_API_KEY --source https://api.nuget.org/v3/index.json
 ```
 

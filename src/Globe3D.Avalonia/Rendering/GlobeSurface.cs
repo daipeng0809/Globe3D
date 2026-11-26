@@ -286,7 +286,12 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
             _billboardRenderer = null;
             _motionBillboardsReady = false;
             _releaseMotionTexturesRequested = false;
+
+            // 在途帧必须归还 UI 线程的帧池：帧池只有 4 个槽位，上下文反复销毁重建时
+            // 未归还的帧会让 RentMotionFrame 一直失败，billboard 静默停止更新
+            var inFlightFrame = _motionFrame;
             _motionFrame = null;
+            inFlightFrame?.MarkConsumed();
             while (_supersededMotionFrames.TryDequeue(out var supersededFrame))
                 supersededFrame.MarkConsumed();
             MotionBillboardsStateChanged?.Invoke();
@@ -384,10 +389,6 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
             g.Disable(EnableCap.DepthTest);
             g.DepthMask(true);
 
-            // 被新帧替换、可能未渲染的旧帧在渲染线程上标记为可复用
-            while (_supersededMotionFrames.TryDequeue(out var supersededFrame))
-                supersededFrame.MarkConsumed();
-
             _consecutiveErrors = 0;
             RecordFrameStats(frameStarted);
             _frameCounter++;
@@ -398,6 +399,13 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
             _consecutiveErrors++;
             if (_consecutiveErrors <= 3)
                 ErrorOccurred?.Invoke("渲染异常：" + ex.Message);
+        }
+        finally
+        {
+            // 被新帧替换、可能未渲染的旧帧在渲染线程上标记为可复用。
+            // 放在 finally 中：渲染异常时同样要回收，否则帧池耗尽后图标永久停更
+            while (_supersededMotionFrames.TryDequeue(out var supersededFrame))
+                supersededFrame.MarkConsumed();
         }
     }
 
@@ -631,10 +639,19 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
     /// <summary>在球体与大气之间绘制运动 billboard；深度缓冲来自球体瓦片。</summary>
     private void RenderMotionBillboards(GL g)
     {
-        if (_motionFrame is not { } frame || _billboardRenderer is not { IsReady: true } renderer)
+        if (_motionFrame is not { } frame)
             return;
 
-        renderer.Render(frame, _viewProjection);
+        try
+        {
+            if (_billboardRenderer is { IsReady: true } renderer)
+                renderer.Render(frame, _viewProjection);
+        }
+        finally
+        {
+            // 绘制抛异常也要归还帧，避免帧池耗尽后运动图标永久停更
+            frame.MarkConsumed();
+        }
     }
 
     private void RenderAtmosphere(GL g)

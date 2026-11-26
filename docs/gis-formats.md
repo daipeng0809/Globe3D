@@ -199,14 +199,16 @@ Notes:
 - Pure CPU: every point writes a kernel of roughly π(r/cell)² cells, followed by `SmoothPasses`
   separable smoothing passes. Build large data sets off the UI thread.
 - `RadiusMeters` and `CellSizeMeters` are Web Mercator metres; the ground radius is about
-  `RadiusMeters × cos(latitude)`. A radius covering more than 4096 cells is rejected – enlarge
-  `CellSizeMeters` instead.
+  `RadiusMeters × cos(latitude)`. A single point kernel is capped at roughly 256×256 cells; beyond
+  that the cell size is enlarged automatically (the grid becomes coarser instead of locking the UI).
 - `MaxDensity` pins the normalisation when several heatmaps must share one colour scale.
 - The grid is generated in Web Mercator; points straddling ±180° are unwrapped around the first
   point (e.g. 170..190). Raster sampling and tile culling both try ±360°, so both sides of the
   antimeridian are displayed without splitting the layer.
 - Output size is capped by `MaxDimension` (default 2048 px on the longest side, 32-4096) and by a
   total of 8 million cells; the cell size is enlarged automatically beyond that.
+- Full option reference, shared colour scales, live updates, antimeridian data and more examples:
+  [heatmap.md](heatmap.md).
 
 ## Limitations
 

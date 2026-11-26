@@ -1266,20 +1266,17 @@ internal sealed class GlobeOverlay : Control
             var dest = new Rect(center.X - drawWidth * 0.5d, center.Y - drawHeight * 0.5d,
                 drawWidth, drawHeight);
 
-            if (ShowMotionIcons)
-            {
-                var matrix = Matrix.CreateTranslation(-center.X, -center.Y) *
-                             Matrix.CreateRotation(instance.RotationRadians) *
-                             Matrix.CreateTranslation(center.X, center.Y);
+            var matrix = Matrix.CreateTranslation(-center.X, -center.Y) *
+                         Matrix.CreateRotation(instance.RotationRadians) *
+                         Matrix.CreateTranslation(center.X, center.Y);
 
-                using (context.PushOpacity(opacity))
-                using (context.PushTransform(matrix))
-                {
-                    if (image != null)
-                        context.DrawImage(image, new Rect(image.Size), dest);
-                    else
-                        DrawMotionFallback(context, dest);
-                }
+            using (context.PushOpacity(opacity))
+            using (context.PushTransform(matrix))
+            {
+                if (image != null)
+                    context.DrawImage(image, new Rect(image.Size), dest);
+                else
+                    DrawMotionFallback(context, dest);
             }
 
             _motionHits.Add((element, center, new Size(drawWidth, drawHeight), instance.RotationRadians));

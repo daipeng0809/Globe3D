@@ -26,6 +26,8 @@ polygons and text labels. The same control can switch to a flat 2D Web Mercator 
   - [Markers, regions and labels](#markers-regions-and-labels)
   - [Vector shapes and measurement](#vector-shapes-and-measurement)
   - [GIS data layers](#gis-data-layers)
+  - [Heatmaps](#heatmaps)
+  - [Motion elements](#motion-elements)
   - [Image markers](#image-markers)
   - [Camera control](#camera-control)
   - [Zoom levels](#zoom-levels)
@@ -98,13 +100,13 @@ polygons and text labels. The same control can switch to a flat 2D Web Mercator 
 ## Installation
 
 ```bash
-dotnet add package Globe3D.Avalonia --version 3.1.0
+dotnet add package Globe3D.Avalonia --version 3.2.0
 ```
 
 Or in a project file:
 
 ```xml
-<PackageReference Include="Globe3D.Avalonia" Version="3.1.0" />
+<PackageReference Include="Globe3D.Avalonia" Version="3.2.0" />
 ```
 
 XAML namespace:
@@ -307,6 +309,74 @@ rasterLayer.IsVisible = false;      // enter or leave the composition immediatel
   [Specifications, attribution and trademarks](https://github.com/daipeng0809/Globe3D/blob/master/docs/gis-formats.md#specifications-attribution-and-trademarks);
   no GDAL/PROJ/libtiff code is included. Trademark notices are in the same document.
 
+### Heatmaps
+
+Weighted points are rasterised into a smooth density field and colourised through the same raster layer
+path as GIS rasters, so opacity, visibility and tile compositing behave like any other raster:
+
+```csharp
+// 1) Simple: unit-weight points
+var cities = new[]
+{
+    new GeoPoint(39.9042, 116.4074),
+    new GeoPoint(31.2304, 121.4737),
+    new GeoPoint(23.1291, 113.2644)
+};
+var layer = globe.AddHeatmapLayer(cities, new HeatmapRasterOptions
+{
+    RadiusMeters = 120_000,   // influence radius in Web Mercator metres
+    CellSizeMeters = 4_000,   // density grid cell
+    Opacity = 0.8
+});
+layer.Opacity = 0.7;          // blend with the basemap like a raster layer
+
+// 2) Weighted points (a point with a larger weight contributes more density)
+var weighted = new[]
+{
+    new HeatmapPoint(new GeoPoint(39.9042, 116.4074), weight: 1.0),
+    new HeatmapPoint(new GeoPoint(39.99, 116.30),   weight: 0.4),
+    new HeatmapPoint(new GeoPoint(39.85, 116.50),   weight: 2.5)
+};
+globe.AddHeatmapLayer(weighted, new HeatmapRasterOptions
+{
+    RadiusMeters = 40_000,
+    CellSizeMeters = 1_000,
+    MaxDensity = 6.0,          // pin the colour scale for comparison with other layers
+    ColorRamp = GeoRasterColorRamp.CoolWarm,
+    SmoothPasses = 3,
+    MinDensity = 0.05
+}, "北京热点");
+
+// 3) Rebuild in place when data or parameters change
+var raster = HeatmapRasterBuilder.Build(weighted, new HeatmapRasterOptions { RadiusMeters = 80_000 });
+layer.Raster = raster;
+
+// 4) Off the UI thread for large data sets
+var built = await Task.Run(() => HeatmapRasterBuilder.Build(largePointSet, options));
+layer.Raster = built;
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `RadiusMeters` | 20 000 | Per-point influence radius (Web Mercator metres; ground radius ≈ radius × cos latitude) |
+| `CellSizeMeters` | 1 000 | Density grid cell size; enlarged automatically by `MaxDimension`, the 8-million-cell cap and the per-point kernel cap |
+| `MaxDimension` | 2 048 | Longest raster side in pixels (clamped to 32–4096) |
+| `SmoothPasses` | 2 | Separable 3×3 Gaussian passes (0 disables smoothing) |
+| `MaxDensity` | `null` | Fixed normalisation ceiling; `null`/non-positive auto-normalises to the data peak |
+| `MinDensity` | 0.02 | Normalised density below which cells stay transparent |
+| `Opacity` | 0.85 | Maximum alpha at the density peak |
+| `ColorRamp` | `Jet` | `Gray` / `Terrain` / `Jet` / `CoolWarm` |
+
+- Points are projected to Web Mercator and unwrapped around the first valid point, so data straddling
+  ±180° becomes a continuous grid (e.g. 170..190) instead of a world-wide raster; sampling and tile
+  culling both try ±360°, so both sides are displayed without splitting the layer.
+- `Build` is pure CPU work (≈ π(r/cell)² kernel cells per point). Build large sets on a background
+  thread and assign the result; a single point kernel never covers more than ≈256×256 cells.
+- Weight, latitude and longitude must be finite; non-positive or non-finite weights are skipped, and
+  a build with no valid points throws `ArgumentException`.
+- See [docs/heatmap.md](https://github.com/daipeng0809/Globe3D/blob/master/docs/heatmap.md) for
+  antimeridian data, shared colour scales, live updates and more examples.
+
 ### Motion elements
 
 Icons can follow a great-circle route and rotate with the route's on-screen tangent:
@@ -340,9 +410,68 @@ var motionStats = globe.GetMotionPerformanceSnapshot();
 // BillboardInstances / SampledMotions / Batches / Textures / BuildMilliseconds / UploadMilliseconds / DrawMilliseconds
 ```
 
-`IconForwardOffsetDegrees` calibrates artwork drawn facing right or down. See
-[docs/motion-path.md](https://github.com/daipeng0809/Globe3D/blob/master/docs/motion-path.md) for path
-semantics, playback, hit testing, performance and the GL billboard backend.
+`IconForwardOffsetDegrees` calibrates artwork drawn facing right or down. A layer can hold any number
+of elements; they share the control's animation clock and can use different speeds and loops:
+
+```csharp
+// Fleet: same route, different speeds and starts
+var fleet = new GlobeLayer("Fleet");
+fleet.Motions.Add(new GlobeMotionElement
+{
+    Name = "Truck A",
+    Path = path,
+    ImagePath = @"Assets\car.svg",
+    SpeedMetersPerSecond = 12.5,          // overrides Duration (length / speed)
+    IconForwardOffsetDegrees = -90,       // artwork faces right
+    Loop = GlobeMotionLoop.PingPong
+});
+fleet.Motions.Add(new GlobeMotionElement
+{
+    Name = "Drone B",
+    Path = path,
+    ImagePath = @"Assets\radar.svg",
+    Size = 26,
+    Duration = TimeSpan.FromSeconds(40),
+    Orientation = GlobeMotionOrientation.NorthUp
+});
+fleet.Motions[1].Seek(0.35);
+fleet.Motions[0].Play();
+fleet.Motions[1].Play();
+
+// Click to pause/resume and read the current position
+var pickup = globe.HitTestMotion(pointerPosition);   // topmost element under the pointer
+globe.MotionClicked += (_, e) =>
+{
+    var element = e.Element;
+    if (element.IsPlaying) element.Pause(); else element.Play();
+    var distance = element.Progress * element.Path.LengthMeters;
+    var position = element.Path.GetPosition(distance, out var bearing);
+    Console.WriteLine($"{element.Name} at {position}, heading {bearing:0}°");
+};
+
+// Replay a recorded track at real speed
+var track = new GlobeMotionPath().AddPoints(recordedPoints);   // GeoPoint list
+track.Closed = true;                                            // closes last → first
+var replayer = new GlobeMotionElement
+{
+    Name = "Track replay",
+    Path = track,
+    ImagePath = @"Assets\pin.png",
+    SpeedMetersPerSecond = 8.0,
+    Loop = GlobeMotionLoop.None,                                   // stop at the end
+    Orientation = GlobeMotionOrientation.ScreenTangent
+};
+replayer.Completed += (_, _) => Console.WriteLine("arrived");
+fleet.Motions.Add(replayer);
+
+// Replace the path or icon at run time, then refresh the control
+track.AddPoint(31.22, 121.52);
+replayer.Path = track;
+globe.Refresh();                                                  // style/path changes need Refresh()
+```
+
+See [docs/motion-path.md](https://github.com/daipeng0809/Globe3D/blob/master/docs/motion-path.md) for
+path semantics, playback, hit testing, performance, backend choice and more examples.
 
 ### Image markers
 
@@ -643,7 +772,11 @@ globe.TileSource = new CompositeTileSource(
 | `ActiveTool` | GlobeTool | None | Measurement tool: distance, polygon/circle/square area |
 | `Measurements` | IReadOnlyList&lt;GlobeMeasurement&gt; | empty | Finished measurements |
 | `ShowPerformancePanel` | bool | false | Performance HUD |
-| `Layers` | AvaloniaList&lt;GlobeLayer&gt; | empty | Layer collection; XAML content |
+| `MotionRenderMode` | GlobeMotionRenderMode | Auto | Motion backend: Overlay / Billboard (Auto switches by threshold) |
+| `BillboardThreshold` | int | 256 | Visible motion count that switches Auto to GL billboards |
+| `MotionStaggerFrames` | int | 3 | Billboard stagger period while the camera is idle; 1 resamples every frame |
+| `RasterLayers` | AvaloniaList&lt;GlobeRasterLayer&gt; | empty | Raster and heatmap overlay layers |
+| `Layers` | AvaloniaList&lt;GlobeLayer&gt; | empty | Layer collection (markers, regions, vectors, labels, motion elements); XAML content |
 
 ## Technical notes
 
@@ -668,6 +801,16 @@ globe.TileSource = new CompositeTileSource(
   and pre-computed NDC rectangles (double precision on the CPU), so deep zoom remains stable. Tile
   sampling and overlays project longitude/latitude directly to avoid ±180° flips. Regions are
   unwrapped and clipped to [-180, 180].
+- Motion: a ~16 ms `DispatcherTimer` advances path progress and world positions; screen projection
+  and orientation are evaluated at render time against the current camera. `Auto` switches to
+  instanced GL billboards when the visible element count reaches `BillboardThreshold` and GLES 3.0 is
+  available (vertex-shader projection/clipping/tangent rotation, batched by icon texture); while the
+  camera is idle slots are resampled in `MotionStaggerFrames` phases. Flat mode and missing GL fall
+  back to the 2D overlay.
+- Heatmaps: points are projected to Web Mercator and unwrapped around the first point, rasterised
+  with a compact quartic kernel, smoothed separably and colourised by normalised density. The output
+  is a regular `GeoRaster` and uses the GeoTIFF tile-composition path; ±360° longitude shifts are
+  tried during sampling and tile culling for antimeridian data.
 - Coordinate systems: `TileSourceInfo.CoordinateSystem`, `CoordinateSystemDetector`,
   `CoordinateConverter`; GCJ-02/BD-09 use the standard China-only offsets.
 - Performance: 120-frame ring buffer for frame cost and refresh estimate; rates use the interval
@@ -694,11 +837,19 @@ globe.TileSource = new CompositeTileSource(
   the sphere return their complement. Distances/areas use the sphere, not the WGS84 ellipsoid
   (roughly 0.5 % difference in typical cases). Exact poles are degenerate for ring construction;
   `Geodesy.Destination` nudges the origin inside ±89.999° so polar circles/squares remain usable.
+- Motion elements draw no text: add a `GlobeLabel` or a marker label next to the route (billboards
+  never draw text). Billboards are batched by icon texture and are not depth-sorted, so heavily
+  overlapping translucent icons blend in draw order; depth is sampled at the icon centre, so icons
+  near the horizon may overlap the limb by a sliver.
+- Heatmaps are generated on a Web Mercator grid, so the ground influence radius shrinks with
+  `cos(latitude)`; when the natural data span exceeds 180° the grid is unwrapped along the shortest
+  arc from the first point, which can be wider than the data and lowers effective resolution.
 
 ## Sample project
 
 `samples/Globe3D.Demo` demonstrates imagery, city markers, image icons, 3D altitude markers, regions,
-vector shapes, the scale bar, measurement tools, the performance panel and flat mode.
+vector shapes, the scale bar, measurement tools, GIS data layers, heatmaps, motion elements, the
+performance panel and flat mode.
 
 ### Configure your own map keys
 
@@ -746,8 +897,10 @@ dotnet run --project samples/Globe3D.Demo -- --vector-seam-test
 ```
 
 The second toolbar row toggles the scale bar and vector layer visibility and starts distance,
-polygon, circle or square measurement; the zoom out/in buttons zoom by tile level. `demo.log` also
-records finished measurement values, `[GEODESY]` reference numbers and `[ZOOM]` level mappings.
+polygon, circle or square measurement; the heatmap and motion buttons add the new overlay layers,
+and the stress/benchmark buttons write motion performance snapshots. The zoom out/in buttons zoom by
+tile level. `demo.log` also records finished measurement values, `[GEODESY]` reference numbers,
+`[ZOOM]` level mappings, `[HEATMAP]` grid sizes, `[MOTION]` / `[MOTION-STRESS]` snapshots.
 
 ## Native AOT
 
@@ -767,7 +920,7 @@ toolchain. See [docs/native-aot.md](https://github.com/daipeng0809/Globe3D/blob/
 ```bash
 dotnet pack src/Globe3D.Avalonia/Globe3D.Avalonia.csproj -c Release
 
-dotnet nuget push src/Globe3D.Avalonia/bin/Release/Globe3D.Avalonia.3.0.0.nupkg \
+dotnet nuget push src/Globe3D.Avalonia/bin/Release/Globe3D.Avalonia.3.2.0.nupkg \
     --api-key $NUGET_API_KEY --source https://api.nuget.org/v3/index.json
 ```
 
