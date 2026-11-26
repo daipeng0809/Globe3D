@@ -36,7 +36,7 @@ public partial class GlobeView
 
     private FlightState? _flight;
 
-    private bool NeedsContinuousTicker => AutoRotate || _flight != null || _inertiaActive;
+    private bool NeedsContinuousTicker => AutoRotate || _flight != null || _inertiaActive || HasPlayingMotions;
 
     #region 定时器
 
@@ -98,15 +98,27 @@ public partial class GlobeView
         if (_inertiaActive && UpdateInertia(dt))
             changed = true;
 
+        // 运动元素只推进进度，不修改相机属性，因此单独处理重绘范围
+        var motionChanged = UpdateMotions(dt);
+
         if (changed)
         {
             SyncPropertiesFromCamera();
-            InvalidateAll();
 
             // 相机在动（自动旋转/惯性/飞行）：靠近提示要按新相机重新判定，
             // 否则标记点旋到球体背面后提示会残留
             if (_hoverMarker != null && _pointerPosition is { } pointer)
                 UpdateHoverMarker(pointer);
+        }
+
+        if (changed)
+            InvalidateAll();
+        else if (motionChanged)
+        {
+            UpdateMotionFrame();
+            // GL billboard 模式不需要重绘叠加层；命中区域在点击时按需重建
+            if (_motionBackend != MotionBackend.Billboard)
+                _overlay.InvalidateVisual();
         }
 
         if (!NeedsContinuousTicker)
@@ -373,20 +385,29 @@ public partial class GlobeView
                 return;
             }
 
-            // 单击时按“离图标最近”查找：允许点偏一点也能命中最近的标记点
-            var marker = _overlay.FindNearestMarker(point.Position, Math.Max(0d, MarkerHitTolerance));
-            if (marker != null)
+            // 单击时优先命中运动图标，再按“离图标最近”查找标记点
+            var motion = _overlay.HitTestMotion(point.Position);
+            if (motion != null)
             {
-                MarkerClicked?.Invoke(this, new GlobeMarkerEventArgs(marker));
+                MotionClicked?.Invoke(this, new GlobeMotionEventArgs(motion));
             }
             else
             {
-                GeoPoint? location = null;
-                if (_camera.ScreenToGround(point.Position.X, point.Position.Y, Bounds.Width, Bounds.Height, out var geo))
-                    location = geo;
+                var marker = _overlay.FindNearestMarker(point.Position, Math.Max(0d, MarkerHitTolerance));
+                if (marker != null)
+                {
+                    MarkerClicked?.Invoke(this, new GlobeMarkerEventArgs(marker));
+                }
+                else
+                {
+                    GeoPoint? location = null;
+                    if (_camera.ScreenToGround(point.Position.X, point.Position.Y, Bounds.Width, Bounds.Height,
+                            out var geo))
+                        location = geo;
 
-                GlobeClicked?.Invoke(this, new GlobeClickEventArgs(
-                    location, point.Position, e.InitialPressMouseButton == MouseButton.Right));
+                    GlobeClicked?.Invoke(this, new GlobeClickEventArgs(
+                        location, point.Position, e.InitialPressMouseButton == MouseButton.Right));
+                }
             }
 
             // 回到空闲状态后重新判定接近的标记点（点击后可能已经移开了）

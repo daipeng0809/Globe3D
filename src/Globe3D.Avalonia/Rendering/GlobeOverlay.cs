@@ -24,6 +24,8 @@ internal sealed class GlobeOverlay : Control
 
     private readonly List<Rect> _labelRects = new();
     private readonly List<(GlobeMarker Marker, Rect Bounds, Point Center)> _markerHits = new();
+    private readonly List<(GlobeMotionElement Element, Point Center, Size Size, double Rotation)> _motionHits = new();
+    private readonly List<MotionScreenInstance> _motionFrame = new();
 
     private FormattedText? _zoomBadgeText;
     private double _zoomBadgeLevel = double.NaN;
@@ -45,6 +47,9 @@ internal sealed class GlobeOverlay : Control
 
     /// <summary>是否绘制文字标注。</summary>
     public bool ShowLabels { get; set; } = true;
+
+    /// <summary>是否绘制运动图标；GL billboard 后端接管时关闭，但仍计算命中区域。</summary>
+    public bool ShowMotionIcons { get; set; } = true;
 
     /// <summary>标签之间的最小间距（像素）。</summary>
     public double LabelPadding { get; set; } = 3d;
@@ -74,6 +79,7 @@ internal sealed class GlobeOverlay : Control
     {
         _labelRects.Clear();
         _markerHits.Clear();
+        _motionHits.Clear();
 
         var camera = Camera;
         if (camera == null)
@@ -108,6 +114,9 @@ internal sealed class GlobeOverlay : Control
             foreach (var marker in layer.Markers)
                 DrawMarker(context, camera, marker, width, height);
         }
+
+        // 运动图标画在标记之上、文字之下，标签/悬停提示保持最上层
+        DrawMotions(context, camera, width, height);
 
         if (ShowLabels)
         {
@@ -1229,6 +1238,116 @@ internal sealed class GlobeOverlay : Control
         {
             DrawMarkerShape(context, marker, center, size, pen);
             _markerHits.Add((marker, GetShapeRect(marker, center), center));
+        }
+    }
+
+    /// <summary>绘制所有可见运动元素，并记录命中信息。</summary>
+    private void DrawMotions(DrawingContext context, OrbitCamera camera, double width, double height)
+    {
+        if (Layers.Count == 0)
+            return;
+
+        if (!ShowMotionIcons)
+            return; // GL billboard 模式：命中区域在点击时按需计算
+
+        MotionProjector.Project(camera, Layers, width, height, _motionFrame);
+
+        foreach (var instance in _motionFrame)
+        {
+            var element = instance.Element;
+            var opacity = Math.Clamp(element.Opacity, 0d, 1d);
+            if (opacity <= 0d)
+                continue;
+
+            var image = element.ResolveImage();
+            var (drawWidth, drawHeight) = GetMotionDrawSize(image, instance.SizePixels);
+
+            var center = new Point(instance.CenterX, instance.CenterY);
+            var dest = new Rect(center.X - drawWidth * 0.5d, center.Y - drawHeight * 0.5d,
+                drawWidth, drawHeight);
+
+            if (ShowMotionIcons)
+            {
+                var matrix = Matrix.CreateTranslation(-center.X, -center.Y) *
+                             Matrix.CreateRotation(instance.RotationRadians) *
+                             Matrix.CreateTranslation(center.X, center.Y);
+
+                using (context.PushOpacity(opacity))
+                using (context.PushTransform(matrix))
+                {
+                    if (image != null)
+                        context.DrawImage(image, new Rect(image.Size), dest);
+                    else
+                        DrawMotionFallback(context, dest);
+                }
+            }
+
+            _motionHits.Add((element, center, new Size(drawWidth, drawHeight), instance.RotationRadians));
+        }
+    }
+
+    /// <summary>没有图标时画一个朝向三角形，保证运动可见。</summary>
+    private static void DrawMotionFallback(DrawingContext context, in Rect rect)
+    {
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.BeginFigure(new Point(rect.Center.X, rect.Top), true);
+            ctx.LineTo(new Point(rect.Right, rect.Bottom));
+            ctx.LineTo(new Point(rect.Left, rect.Bottom));
+            ctx.EndFigure(true);
+        }
+
+        context.DrawGeometry(Brushes.OrangeRed, new Pen(Brushes.White, 1d), geometry);
+    }
+
+    /// <summary>图标在屏幕上的宽高：按最长边等比缩放；无图标时用占位三角形尺寸。</summary>
+    private static (double Width, double Height) GetMotionDrawSize(IImage? image, double sizePixels)
+    {
+        if (image != null && image.Size.Width > 0d && image.Size.Height > 0d)
+        {
+            var scale = sizePixels / Math.Max(image.Size.Width, image.Size.Height);
+            return (image.Size.Width * scale, image.Size.Height * scale);
+        }
+
+        var fallback = Math.Max(6d, sizePixels * 0.6d);
+        return (fallback, fallback);
+    }
+
+    /// <summary>命中测试运动图标（按旋转后图标的外接圆），返回最上层的元素。</summary>
+    public GlobeMotionElement? HitTestMotion(Point position)
+    {
+        // GL billboard 模式不绘制图标，命中区域在点击时按当前相机重新计算；
+        // 叠加层模式也重新计算，避免相机/进度变化后使用过期的命中盒
+        if (Camera is { } camera && Layers.Count > 0 && Bounds.Width > 1d && Bounds.Height > 1d)
+            RefreshMotionHits(camera);
+
+        for (var i = _motionHits.Count - 1; i >= 0; i--)
+        {
+            var hit = _motionHits[i];
+            var radius = Math.Sqrt(hit.Size.Width * hit.Size.Width + hit.Size.Height * hit.Size.Height) * 0.5d + 3d;
+            var dx = position.X - hit.Center.X;
+            var dy = position.Y - hit.Center.Y;
+            if (dx * dx + dy * dy <= radius * radius)
+                return hit.Element;
+        }
+
+        return null;
+    }
+
+    private void RefreshMotionHits(OrbitCamera camera)
+    {
+        _motionHits.Clear();
+        MotionProjector.Project(camera, Layers, Bounds.Width, Bounds.Height, _motionFrame);
+        foreach (var instance in _motionFrame)
+        {
+            var element = instance.Element;
+            if (Math.Clamp(element.Opacity, 0d, 1d) <= 0d)
+                continue;
+
+            var (width, height) = GetMotionDrawSize(element.ResolveImage(), instance.SizePixels);
+            _motionHits.Add((element, new Point(instance.CenterX, instance.CenterY),
+                new Size(width, height), instance.RotationRadians));
         }
     }
 

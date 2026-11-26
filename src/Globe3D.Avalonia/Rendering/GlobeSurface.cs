@@ -39,6 +39,11 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
     private GlProgram? _flatProgram;
     private GlProgram? _starProgram;
     private GlProgram? _atmosphereProgram;
+    private GlobeMotionBillboardRenderer? _billboardRenderer;
+    private volatile MotionBillboardFrame? _motionFrame;
+    private volatile bool _motionBillboardsReady;
+    private volatile bool _releaseMotionTexturesRequested;
+    private readonly ConcurrentQueue<MotionBillboardFrame> _supersededMotionFrames = new();
 
     private uint _tileVao;
     private uint _tileVbo;
@@ -79,11 +84,42 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
     /// <summary>最近一次实际渲染的视口高度（物理像素），与瓦片 LOD 使用同一尺寸。</summary>
     internal double PixelHeight => _pixelHeight;
 
+    /// <summary>运动 billboard 后端是否可用（GL 已初始化且着色器/缓冲创建成功）。</summary>
+    internal bool SupportsMotionBillboards => _motionBillboardsReady;
+
+    /// <summary>最近一帧 billboard 统计（实例、批次、纹理与耗时）。</summary>
+    internal MotionRenderStats GetMotionRenderStats() =>
+        _billboardRenderer?.GetStats() ?? default;
+
+    /// <summary>更新运动图标快照；传 null 表示当前由 2D 叠加层绘制或不显示。</summary>
+    public void SetMotionFrame(MotionBillboardFrame? frame)
+    {
+        var previous = _motionFrame;
+        if (ReferenceEquals(previous, frame))
+        {
+            // 缓冲复用：引用相同但内容已更新，仍需请求下一帧
+            if (frame != null)
+                Invalidate();
+            return;
+        }
+
+        _motionFrame = frame;
+        if (previous != null)
+            _supersededMotionFrames.Enqueue(previous);
+        if (frame == null)
+            _releaseMotionTexturesRequested = true;
+        if (previous != null || frame != null)
+            Invalidate();
+    }
+
     /// <summary>渲染统计：本帧绘制的瓦片数。</summary>
     public int DrawnTileCount { get; private set; }
 
     /// <summary>已完成渲染一帧。</summary>
     public event Action? FrameRendered;
+
+    /// <summary>GL billboard 后端状态变化（初始化成功/失败、上下文重建）；在渲染线程触发。</summary>
+    public event Action? MotionBillboardsStateChanged;
 
     /// <summary>渲染初始化或绘制出现异常。</summary>
     public event Action<string>? ErrorOccurred;
@@ -219,6 +255,9 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
             _flatProgram = new GlProgram(g, GlobeShaders.FlatVertex, GlobeShaders.EarthFragment, "flat", _isOpenGlEs);
             _starProgram = new GlProgram(g, GlobeShaders.StarVertex, GlobeShaders.StarFragment, "stars", _isOpenGlEs);
             _atmosphereProgram = new GlProgram(g, GlobeShaders.SphereVertex, GlobeShaders.AtmosphereFragment, "atmosphere", _isOpenGlEs);
+            _billboardRenderer = new GlobeMotionBillboardRenderer(g, _isOpenGlEs);
+            _motionBillboardsReady = _billboardRenderer.IsReady;
+            MotionBillboardsStateChanged?.Invoke();
 
             BuildTileMesh(g);
             BuildSphereMesh(g);
@@ -230,6 +269,8 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
         catch (Exception ex)
         {
             _glReady = false;
+            _motionBillboardsReady = false;
+            MotionBillboardsStateChanged?.Invoke();
             _initError = ex.Message;
             ErrorOccurred?.Invoke("OpenGL 初始化失败：" + ex.Message);
         }
@@ -240,6 +281,15 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
         try
         {
             DetachLoader();
+
+            _billboardRenderer?.Dispose();
+            _billboardRenderer = null;
+            _motionBillboardsReady = false;
+            _releaseMotionTexturesRequested = false;
+            _motionFrame = null;
+            while (_supersededMotionFrames.TryDequeue(out var supersededFrame))
+                supersededFrame.MarkConsumed();
+            MotionBillboardsStateChanged?.Invoke();
 
             if (_gl != null)
             {
@@ -298,6 +348,12 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
             ProcessPendingUploads(g);
             UpdateCamera();
 
+            if (_releaseMotionTexturesRequested)
+            {
+                _releaseMotionTexturesRequested = false;
+                _billboardRenderer?.ReleaseTextures();
+            }
+
             SelectTiles();
 
             var background = BackgroundColor;
@@ -318,6 +374,7 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
                     RenderFallbackSky(g);
 
                 RenderGlobe(g);
+                RenderMotionBillboards(g);
                 RenderAtmosphere(g);
             }
 
@@ -326,6 +383,10 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
             g.Disable(EnableCap.Blend);
             g.Disable(EnableCap.DepthTest);
             g.DepthMask(true);
+
+            // 被新帧替换、可能未渲染的旧帧在渲染线程上标记为可复用
+            while (_supersededMotionFrames.TryDequeue(out var supersededFrame))
+                supersededFrame.MarkConsumed();
 
             _consecutiveErrors = 0;
             RecordFrameStats(frameStarted);
@@ -565,6 +626,15 @@ internal sealed partial class GlobeSurface : OpenGlControlBase
 
         DrawnTileCount = drawn;
         g.DepthMask(true);
+    }
+
+    /// <summary>在球体与大气之间绘制运动 billboard；深度缓冲来自球体瓦片。</summary>
+    private void RenderMotionBillboards(GL g)
+    {
+        if (_motionFrame is not { } frame || _billboardRenderer is not { IsReady: true } renderer)
+            return;
+
+        renderer.Render(frame, _viewProjection);
     }
 
     private void RenderAtmosphere(GL g)

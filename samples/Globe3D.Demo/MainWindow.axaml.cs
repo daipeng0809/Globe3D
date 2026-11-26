@@ -6,6 +6,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Globe3D.Avalonia;
+using System.Diagnostics;
 using System.Globalization;
 
 namespace Globe3D.Demo;
@@ -25,6 +26,11 @@ public partial class MainWindow : Window
     private TextBlock? _mouseTipTitle;
     private TextBlock? _mouseTipDetail;
     private GlobeLayer? _vectorLayer;
+    private GlobeRasterLayer? _heatmapLayer;
+    private GlobeMotionElement? _carMotion;
+    private GlobeLayer? _stressLayer;
+    private long _stressFrames;
+    private long _stressFramesTimestamp;
     private readonly Dictionary<Button, GlobeTool> _toolButtons = new();
 
     public MainWindow()
@@ -188,6 +194,110 @@ public partial class MainWindow : Window
                 Globe.Pitch = 45d;
                 Globe.FlyTo(35d, 180d, 1_000_000d, TimeSpan.FromMilliseconds(1500));
             }, TimeSpan.FromSeconds(2));
+        }
+        else if (args.Contains("--heatmap-test"))
+        {
+            // 热力图回归：点数据 → 密度场 → 色带栅格叠加，并飞近视察颜色过渡
+            DispatcherTimer.RunOnce(() =>
+            {
+                var points = CreateHeatmapSamplePoints();
+                _heatmapLayer = Globe.AddHeatmapLayer(points, CreateHeatmapSampleOptions(), "热力图测试");
+                var raster = _heatmapLayer.Raster;
+                Program.Log($"[HEATMAP] points={points.Count} " +
+                            $"grid={raster?.Width}x{raster?.Height} bounds={raster?.Bounds}");
+                Globe.FlyTo(32d, 112d, 4_000_000d, TimeSpan.FromMilliseconds(1200));
+            }, TimeSpan.FromSeconds(2));
+        }
+        else if (args.Contains("--motion-test"))
+        {
+            // 运动图层回归：示例线路 + 小车，按线路屏幕走势转向
+            DispatcherTimer.RunOnce(() =>
+            {
+                var motion = AddMotionDemo();
+                motion.Play();
+                Globe.FlyTo(31.236d, 121.494d, 24_000d, TimeSpan.FromMilliseconds(1200));
+                Program.Log($"[MOTION] start length={motion.Path.LengthMeters:0} m");
+            }, TimeSpan.FromSeconds(1.5));
+            DispatcherTimer.RunOnce(() => LogMotionState("early"), TimeSpan.FromSeconds(5));
+            DispatcherTimer.RunOnce(() => LogMotionState("middle"), TimeSpan.FromSeconds(8));
+            DispatcherTimer.RunOnce(() => LogMotionState("late"), TimeSpan.FromSeconds(11));
+        }
+        else if (args.Contains("--motion-gl-test"))
+        {
+            // GL billboard 后端回归：强制 billboard，最后切平面模式验证叠加层回退
+            DispatcherTimer.RunOnce(() =>
+            {
+                var motion = AddMotionDemo();
+                Globe.MotionRenderMode = GlobeMotionRenderMode.Billboard;
+                motion.Play();
+
+                // 第二个图标使用不同纹理，覆盖多分批 billboard 路径
+                var secondLayer = new GlobeLayer("运动图层 2");
+                var second = new GlobeMotionElement
+                {
+                    Name = "副图标",
+                    Path = new GlobeMotionPath()
+                        .AddPoint(31.2050d, 121.5450d)
+                        .AddPoint(31.2600d, 121.5600d),
+                    ImagePath = Path.Combine(AssetsDir, "radar.svg"),
+                    Size = 30d,
+                    Duration = TimeSpan.FromSeconds(10d),
+                    Loop = GlobeMotionLoop.Loop,
+                    Orientation = GlobeMotionOrientation.ScreenTangent
+                };
+                secondLayer.Motions.Add(second);
+                Globe.Layers.Add(secondLayer);
+                second.Play();
+
+                Globe.FlyTo(31.236d, 121.494d, 24_000d, TimeSpan.FromMilliseconds(1200));
+                Program.Log($"[MOTION] gl start diag={Globe.GetMotionDiagnostics()}");
+            }, TimeSpan.FromSeconds(1.5d));
+            DispatcherTimer.RunOnce(() =>
+            {
+                var hitName = "null";
+                if (_carMotion != null)
+                {
+                    var path = _carMotion.Path;
+                    var position = path.GetPosition(_carMotion.Progress * path.LengthMeters, out _);
+                    if (Globe.Camera.ProjectGeo(position, Globe.Bounds.Width, Globe.Bounds.Height,
+                            out var sx, out var sy, out _))
+                        hitName = Globe.HitTestMotion(new Point(sx, sy))?.Name ?? "null";
+                }
+
+                Program.Log($"[MOTION] gl diag={Globe.GetMotionDiagnostics()} " +
+                            $"progress={_carMotion?.Progress:0.###} hit={hitName}");
+            }, TimeSpan.FromSeconds(5d));
+            DispatcherTimer.RunOnce(() =>
+            {
+                Globe.IsFlatMode = true;
+                Program.Log($"[MOTION] flat diag={Globe.GetMotionDiagnostics()}");
+            }, TimeSpan.FromSeconds(9d));
+        }
+        else if (args.Contains("--motion-stress-test"))
+        {
+            // 压力 Demo：先 1k，再 10k，输出运动渲染性能快照
+            DispatcherTimer.RunOnce(() => RunMotionStressStage(1000), TimeSpan.FromSeconds(1.5d));
+            DispatcherTimer.RunOnce(() => LogMotionStressSnapshot("1k-warm"), TimeSpan.FromSeconds(4d));
+            DispatcherTimer.RunOnce(() => LogMotionStressSnapshot("1k-steady"), TimeSpan.FromSeconds(6d));
+            DispatcherTimer.RunOnce(() => RunMotionStressStage(10000), TimeSpan.FromSeconds(8d));
+            DispatcherTimer.RunOnce(() => LogMotionStressSnapshot("10k-warm"), TimeSpan.FromSeconds(12d));
+            DispatcherTimer.RunOnce(() => LogMotionStressSnapshot("10k-steady"), TimeSpan.FromSeconds(15d));
+        }
+        else if (args.Contains("--motion-bench"))
+        {
+            // 60 Hz 基准：10k 目标稳定后按 20 ms 采样 240 次（约 5 秒），输出构建耗时分布与预算判定
+            DispatcherTimer.RunOnce(() => RunMotionStressStage(10000), TimeSpan.FromSeconds(1.5d));
+            DispatcherTimer.RunOnce(StartMotionBenchSampling, TimeSpan.FromSeconds(4d));
+        }
+        else if (args.Contains("--motion-bench-full"))
+        {
+            // 对照基准：关闭错帧（每帧全量重采样），验证 MotionStaggerFrames = 1 与错帧收益
+            DispatcherTimer.RunOnce(() =>
+            {
+                RunMotionStressStage(10000);
+                Globe.MotionStaggerFrames = 1;
+            }, TimeSpan.FromSeconds(1.5d));
+            DispatcherTimer.RunOnce(StartMotionBenchSampling, TimeSpan.FromSeconds(4d));
         }
         else if (args.Contains("--vector-test"))
         {
@@ -1127,6 +1237,97 @@ public partial class MainWindow : Window
             }
         };
 
+        // 热力图原型：城市周边的加权点数据 → 密度场 → 色带栅格，走现有 RasterLayers 叠加路径
+        this.FindControl<Button>("HeatmapButton")!.Click += (_, _) =>
+        {
+            try
+            {
+                var points = CreateHeatmapSamplePoints();
+                var options = CreateHeatmapSampleOptions();
+                var raster = HeatmapRasterBuilder.Build(points, options);
+                if (_heatmapLayer == null)
+                {
+                    _heatmapLayer = new GlobeRasterLayer(raster, "城市热力图");
+                    Globe.RasterLayers.Add(_heatmapLayer);
+                    Globe.FlyTo(32d, 112d, 4_000_000d, TimeSpan.FromMilliseconds(1200));
+                }
+                else
+                {
+                    // 复用图层：赋新栅格会触发瓦片纹理重建，不会重复堆叠
+                    _heatmapLayer.Raster = raster;
+                }
+
+                hintBorder.IsVisible = true;
+                hintText.Text = $"热力图：{points.Count} 个点，密度网格 {raster.Width}×{raster.Height}";
+                Program.Log($"[HEATMAP] points={points.Count} grid={raster.Width}x{raster.Height} " +
+                            $"bounds={raster.Bounds}");
+            }
+            catch (Exception ex)
+            {
+                hintBorder.IsVisible = true;
+                hintText.Text = "生成热力图失败：" + ex.Message;
+            }
+        };
+
+        // 运动图层：示例线路 + 小车，点击切换播放/暂停
+        this.FindControl<Button>("MotionButton")!.Click += (_, _) =>
+        {
+            if (_carMotion == null)
+            {
+                _carMotion = AddMotionDemo();
+                _carMotion.Play();
+                Globe.FlyTo(31.236d, 121.494d, 24_000d, TimeSpan.FromMilliseconds(1200));
+            }
+            else if (_carMotion.IsPlaying)
+            {
+                _carMotion.Pause();
+            }
+            else
+            {
+                _carMotion.Play();
+            }
+
+            var button = this.FindControl<Button>("MotionButton")!;
+            button.Content = _carMotion.IsPlaying ? "运动：暂停" : "运动：播放";
+            hintBorder.IsVisible = true;
+            hintText.Text = $"运动图层：{(_carMotion.IsPlaying ? "播放中" : "已暂停")} " +
+                            $"进度 {_carMotion.Progress:P0}";
+        };
+
+        // 运动压力测试：在 1k / 10k 目标之间切换，性能快照写入 demo.log
+        var stressButton = this.FindControl<Button>("MotionStressButton")!;
+        stressButton.Click += (_, _) =>
+        {
+            var next = _stressLayer switch
+            {
+                null => 1000,
+                { Motions.Count: <= 1000 } => 10000,
+                _ => 1000
+            };
+
+            RunMotionStressStage(next);
+            stressButton.Content = next == 1000 ? "压力：1k" : "压力：10k";
+            hintBorder.IsVisible = true;
+            hintText.Text = $"运动压力：{next:N0} 个目标（性能快照见 demo.log）";
+            DispatcherTimer.RunOnce(() => LogMotionStressSnapshot($"{next}-button"),
+                TimeSpan.FromSeconds(2d));
+        };
+
+        // 60 Hz 基准：10k 目标稳定后采样 UI 构建耗时，判定是否落在 16.7 ms 帧预算内
+        this.FindControl<Button>("MotionBenchButton")!.Click += (_, _) =>
+        {
+            RunMotionStressStage(10000);
+            hintBorder.IsVisible = true;
+            hintText.Text = "运动基准：10k 目标，5 秒后输出 [MOTION-BENCH]（demo.log）";
+            DispatcherTimer.RunOnce(StartMotionBenchSampling, TimeSpan.FromSeconds(3d));
+        };
+
+        Globe.MotionClicked += (_, e) =>
+        {
+            hintBorder.IsVisible = true;
+            hintText.Text = $"运动元素：{e.Element.Name ?? "未命名"}  进度 {e.Element.Progress:P0}";
+        };
+
         Globe.MeasurementCompleted += (_, e) =>
         {
             hintBorder.IsVisible = true;
@@ -1147,6 +1348,249 @@ public partial class MainWindow : Window
         });
 
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
+    /// <summary>热力图示例参数：200 km 影响半径、4 km 网格，默认视角下各城市群色带清晰可辨。</summary>
+    private static HeatmapRasterOptions CreateHeatmapSampleOptions() => new()
+    {
+        RadiusMeters = 200_000d,
+        CellSizeMeters = 4_000d,
+        ColorRamp = GeoRasterColorRamp.Jet,
+        Opacity = 0.85d
+    };
+
+    /// <summary>
+    /// 热力图示例数据：主要城市周边按权重散布的随机点，
+    /// 用固定种子保证每次点击生成的图形一致，方便对比色带与平滑参数。
+    /// </summary>
+    private static List<HeatmapPoint> CreateHeatmapSamplePoints()
+    {
+        (double Latitude, double Longitude, int Count, double Weight, double Spread)[] clusters =
+        [
+            (39.90d, 116.41d, 160, 1.0d, 0.9d), // 北京
+            (39.13d, 117.20d, 90, 0.7d, 0.6d),   // 天津
+            (31.23d, 121.47d, 200, 1.2d, 0.8d),  // 上海
+            (30.27d, 120.16d, 110, 0.8d, 0.7d),  // 杭州
+            (23.13d, 113.26d, 180, 1.1d, 0.8d),  // 广州
+            (22.54d, 114.06d, 170, 1.0d, 0.5d),  // 深圳
+            (30.57d, 104.07d, 120, 0.8d, 0.8d),  // 成都
+            (29.56d, 106.55d, 110, 0.7d, 0.7d),  // 重庆
+            (30.59d, 114.31d, 130, 0.9d, 0.8d),  // 武汉
+            (34.34d, 108.94d, 90, 0.6d, 0.7d)    // 西安
+        ];
+
+        var random = new Random(20261125);
+        var points = new List<HeatmapPoint>();
+        foreach (var (latitude, longitude, count, weight, spread) in clusters)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                // 圆盘内均匀采样，避免所有点挤在中心形成尖峰
+                var angle = random.NextDouble() * Math.PI * 2d;
+                var distance = Math.Sqrt(random.NextDouble()) * spread;
+                points.Add(new HeatmapPoint(
+                    new GeoPoint(latitude + Math.Sin(angle) * distance,
+                        longitude + Math.Cos(angle) * distance),
+                    weight * (0.5d + random.NextDouble())));
+            }
+        }
+
+        return points;
+    }
+
+    /// <summary>
+    /// 运动图层示例：上海人民广场到世纪公园附近的折线路径 + 小车图标。
+    /// 车头默认朝上（SVG 素材），ScreenTangent 模式会按线路屏幕走势旋转。
+    /// </summary>
+    private GlobeMotionElement AddMotionDemo()
+    {
+        var path = new GlobeMotionPath()
+            .AddPoint(31.2304d, 121.4737d) // 人民广场
+            .AddPoint(31.2332d, 121.4806d)
+            .AddPoint(31.2366d, 121.4874d)
+            .AddPoint(31.2400d, 121.4938d) // 外滩
+            .AddPoint(31.2386d, 121.5018d)
+            .AddPoint(31.2344d, 121.5092d)
+            .AddPoint(31.2288d, 121.5162d); // 世纪公园
+
+        var layer = new GlobeLayer("运动图层");
+        var route = new GlobePolylineVector
+        {
+            Stroke = new SolidColorBrush(Color.Parse("#5AC8FF")),
+            StrokeThickness = 2d,
+            DashStyle = DashStyle.Dash
+        };
+        foreach (var point in path.Points)
+            route.AddPoint(point.Latitude, point.Longitude);
+        layer.Vectors.Add(route);
+
+        var motion = new GlobeMotionElement
+        {
+            Name = "示例小车",
+            Path = path,
+            ImagePath = Path.Combine(AssetsDir, "car.svg"),
+            Size = 34d,
+            Duration = TimeSpan.FromSeconds(14d),
+            Loop = GlobeMotionLoop.Loop,
+            Orientation = GlobeMotionOrientation.ScreenTangent
+        };
+        motion.Completed += (_, _) =>
+            Program.Log($"[MOTION] completed progress={motion.Progress:0.###}");
+        layer.Motions.Add(motion);
+
+        Globe.Layers.Add(layer);
+        _carMotion = motion;
+        return motion;
+    }
+
+    private void LogMotionState(string stage)
+    {
+        if (_carMotion == null)
+            return;
+
+        var distance = _carMotion.Progress * _carMotion.Path.LengthMeters;
+        var position = _carMotion.Path.GetPosition(distance, out var bearing);
+        Program.Log($"[MOTION] {stage} progress={_carMotion.Progress:0.###} " +
+                    $"pos={position.Latitude:0.#####},{position.Longitude:0.#####} " +
+                    $"bearing={bearing:0.0} playing={_carMotion.IsPlaying} " +
+                    $"diag={Globe.GetMotionDiagnostics()}");
+    }
+
+    /// <summary>生成压力测试图层：共享 4 个图标，随机两段短路径，进度随机。</summary>
+    private GlobeLayer CreateMotionStressLayer(int count)
+    {
+        var icons = new IImage[]
+        {
+            MarkerImage.Load(Path.Combine(AssetsDir, "car.svg")),
+            MarkerImage.Load(Path.Combine(AssetsDir, "radar.svg")),
+            MarkerImage.Load(Path.Combine(AssetsDir, "star.svg")),
+            MarkerImage.Load(Path.Combine(AssetsDir, "pin.png"))
+        };
+
+        var random = new Random(20261126 + count);
+        var layer = new GlobeLayer($"运动压力 {count}");
+
+        for (var i = 0; i < count; i++)
+        {
+            var latitude = 20d + random.NextDouble() * 25d;
+            var longitude = 95d + random.NextDouble() * 30d;
+            var start = new GeoPoint(latitude, longitude);
+            var end = Geodesy.Destination(start, 80_000d + random.NextDouble() * 320_000d,
+                random.NextDouble() * 360d);
+
+            var motion = new GlobeMotionElement
+            {
+                Path = new GlobeMotionPath().AddPoint(start).AddPoint(end),
+                Image = icons[i % icons.Length],
+                Size = 10d + i % 4 * 2d,
+                Duration = TimeSpan.FromSeconds(30d + random.NextDouble() * 40d),
+                Loop = GlobeMotionLoop.Loop,
+                Orientation = GlobeMotionOrientation.ScreenTangent
+            };
+
+            motion.Seek(random.NextDouble());
+            layer.Motions.Add(motion);
+        }
+
+        return layer;
+    }
+
+    /// <summary>替换当前压力图层并强制 GL billboard；目标数量为 1000 或 10000。</summary>
+    private void RunMotionStressStage(int count)
+    {
+        if (_stressLayer != null)
+        {
+            Globe.Layers.Remove(_stressLayer);
+            _stressLayer = null;
+        }
+
+        if (Globe.IsFlatMode)
+            Globe.SetFlatMode(false);
+
+        var started = Stopwatch.GetTimestamp();
+        var layer = CreateMotionStressLayer(count);
+        var createdMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+
+        _stressLayer = layer;
+        Globe.MotionRenderMode = GlobeMotionRenderMode.Billboard;
+        Globe.Layers.Add(layer);
+
+        foreach (var motion in layer.Motions)
+            motion.Play();
+
+        Globe.FlyTo(32d, 110d, 4_500_000d, TimeSpan.FromMilliseconds(800));
+        Program.Log($"[MOTION-STRESS] created count={count} createMs={createdMilliseconds:0.0} " +
+                    $"diag={Globe.GetMotionDiagnostics()}");
+    }
+
+    /// <summary>输出运动渲染性能快照：FPS/帧耗时 + 实例、采样、批次、纹理与构建/上传/绘制耗时。</summary>
+    private void LogMotionStressSnapshot(string stage)
+    {
+        var perf = Globe.GetPerformanceSnapshot();
+        var motion = Globe.GetMotionPerformanceSnapshot();
+
+        // FPS 按两次日志之间的渲染帧数计算：GetPerformanceSnapshot 的共享采样窗口
+        // 会被状态栏定时器重置，单独取会因窗口过短显示 0
+        var now = Stopwatch.GetTimestamp();
+        var fps = perf.FramesPerSecond;
+        if (_stressFramesTimestamp != 0)
+        {
+            var seconds = Stopwatch.GetElapsedTime(_stressFramesTimestamp, now).TotalSeconds;
+            if (seconds > 0.2d)
+                fps = (perf.RenderedFrames - _stressFrames) / seconds;
+        }
+
+        _stressFrames = perf.RenderedFrames;
+        _stressFramesTimestamp = now;
+        Program.Log($"[MOTION-STRESS] {stage} fps={fps:0.0} " +
+                    $"frameMs={perf.FrameMilliseconds:0.00} maxMs={perf.MaxFrameMilliseconds:0.00} " +
+                    $"tiles={perf.DrawnTiles} backend={motion.Backend} " +
+                    $"visible={motion.VisibleMotions} instances={motion.BillboardInstances} " +
+                    $"sampled={motion.SampledMotions} " +
+                    $"batches={motion.Batches} textures={motion.Textures} " +
+                    $"buildMs={motion.BuildMilliseconds:0.00} " +
+                    $"uploadMs={motion.UploadMilliseconds:0.00} " +
+                    $"drawMs={motion.DrawMilliseconds:0.00} " +
+                    $"instanceKB={motion.InstanceBufferBytes / 1024}");
+    }
+
+    /// <summary>
+    /// 60 Hz 基准：按 20 ms 间隔采样 240 次（约 5 秒），统计 UI 构建耗时的平均值/95 分位/最大值，
+    /// 并结合 GL 帧耗时判定是否落在 16.7 ms 帧预算内。
+    /// </summary>
+    private void StartMotionBenchSampling()
+    {
+        var samples = new List<double>(240);
+        var sampledCounts = new List<int>(240);
+        var startPerf = Globe.GetPerformanceSnapshot();
+        var startTimestamp = Stopwatch.GetTimestamp();
+        DispatcherTimer? timer = null;
+        timer = new DispatcherTimer(TimeSpan.FromMilliseconds(20), DispatcherPriority.Background, (_, _) =>
+        {
+            var motion = Globe.GetMotionPerformanceSnapshot();
+            if (motion.Backend != GlobeMotionRenderMode.Billboard || motion.BillboardInstances == 0)
+                return;
+
+            samples.Add(motion.BuildMilliseconds);
+            sampledCounts.Add(motion.SampledMotions);
+            if (samples.Count < 240)
+                return;
+
+            timer!.Stop();
+            var sorted = samples.OrderBy(value => value).ToList();
+            var p95 = sorted[Math.Min(sorted.Count - 1, (int)(sorted.Count * 0.95d))];
+            var perf = Globe.GetPerformanceSnapshot();
+            var seconds = Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds;
+            var fps = seconds > 0d ? (perf.RenderedFrames - startPerf.RenderedFrames) / seconds : 0d;
+            const double budget = 1000d / 60d;
+            Program.Log($"[MOTION-BENCH] samples={sorted.Count} seconds={seconds:0.0} " +
+                        $"stagger={Globe.MotionStaggerFrames} " +
+                        $"buildAvgMs={samples.Average():0.00} buildP95Ms={p95:0.00} buildMaxMs={sorted[^1]:0.00} " +
+                        $"sampledAvg={sampledCounts.Average():0.0} instances={motion.BillboardInstances} " +
+                        $"frameAvgMs={perf.FrameMilliseconds:0.00} frameMaxMs={perf.MaxFrameMilliseconds:0.00} " +
+                        $"fps={fps:0.0} budget60Ok={p95 + perf.FrameMilliseconds <= budget}");
+        });
+        timer.Start();
     }
 
     private void ZoomByLevel(double delta)

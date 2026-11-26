@@ -39,6 +39,26 @@ public partial class GlobeView
         return layer;
     }
 
+    /// <summary>
+    /// 由带权重的点数据生成热力图栅格并加入 <see cref="RasterLayers"/>。
+    /// 计算在调用线程执行，数据量大时请先在线程池调用
+    /// <see cref="HeatmapRasterBuilder.Build(System.Collections.Generic.IEnumerable{HeatmapPoint},HeatmapRasterOptions?)"/>，
+    /// 再把结果赋给 <see cref="GlobeRasterLayer.Raster"/>。
+    /// </summary>
+    public GlobeRasterLayer AddHeatmapLayer(IEnumerable<HeatmapPoint> points,
+        HeatmapRasterOptions? options = null, string? name = null)
+    {
+        var raster = HeatmapRasterBuilder.Build(points, options);
+        var layer = new GlobeRasterLayer(raster, name ?? "热力图");
+        RasterLayers.Add(layer);
+        return layer;
+    }
+
+    /// <summary>由经纬度点生成热力图栅格并加入 <see cref="RasterLayers"/>，所有点权重为 1。</summary>
+    public GlobeRasterLayer AddHeatmapLayer(IEnumerable<GeoPoint> points,
+        HeatmapRasterOptions? options = null, string? name = null) =>
+        AddHeatmapLayer(points.Select(point => new HeatmapPoint(point)), options, name);
+
     /// <summary>移除所有栅格图层并恢复原始影像底图。</summary>
     public void ClearRasterLayers() => RasterLayers.Clear();
 

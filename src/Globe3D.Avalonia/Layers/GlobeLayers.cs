@@ -201,7 +201,7 @@ public class GlobeLabel
 }
 
 /// <summary>
-/// 命名图层。一个图层包含标记点、区域、矢量图形与文字标注四类元素，可以整体显示/隐藏。
+/// 命名图层。一个图层包含标记点、区域、矢量图形与文字标注，可以整体显示/隐藏。
 /// 修改 <see cref="IsVisible"/> 会通知控件立即重绘，无需手动调用 Refresh。
 /// </summary>
 public class GlobeLayer : INotifyPropertyChanged
@@ -255,6 +255,9 @@ public class GlobeLayer : INotifyPropertyChanged
 
     /// <summary>文字标注集合。</summary>
     public AvaloniaList<GlobeLabel> Labels { get; } = new();
+
+    /// <summary>运动元素集合（沿路径移动的图标）。</summary>
+    public AvaloniaList<GlobeMotionElement> Motions { get; } = new();
 
     /// <summary>
     /// 从 GIS 文件加载图层：GeoJSON / KML / KMZ / GPX / Shapefile / CSV / JSON 点表。

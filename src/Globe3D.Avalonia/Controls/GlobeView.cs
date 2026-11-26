@@ -94,9 +94,11 @@ public partial class GlobeView : Panel
     private IDisposable? _ownedTileSource;
     private string? _lastError;
     private GlobeMarker? _hoverMarker;
+    private readonly HashSet<GlobeLayer> _attachedLayers = new();
     private Cursor? _baseCursor;
     private bool _hoverCursorApplied;
     private bool _preserveZoomOnFlatModeChange = true;
+    private volatile bool _surfaceFirstFrameRendered = true;
 
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
 
@@ -123,6 +125,7 @@ public partial class GlobeView : Panel
 
         _surface.FrameRendered += OnSurfaceFrameRendered;
         _surface.ErrorOccurred += OnSurfaceError;
+        _surface.MotionBillboardsStateChanged += OnMotionBillboardsStateChanged;
         Layers.CollectionChanged += OnLayersCollectionChanged;
         RasterLayers.CollectionChanged += OnRasterLayersCollectionChanged;
     }
@@ -450,6 +453,9 @@ public partial class GlobeView : Panel
     /// <summary>地球被左键单击（未拖动）。</summary>
     public event EventHandler<GlobeClickEventArgs>? GlobeClicked;
 
+    /// <summary>运动图标被点击。</summary>
+    public event EventHandler<GlobeMotionEventArgs>? MotionClicked;
+
     /// <summary>相机变化。</summary>
     public event EventHandler? CameraChanged;
 
@@ -663,10 +669,16 @@ public partial class GlobeView : Panel
         base.OnAttachedToVisualTree(e);
         // 控件卸载时 GL 表面会释放 loader，重新挂载后需要把数据源补回去
         ApplyTileSource();
+        _surfaceFirstFrameRendered = true;
+        UpdateMotionFrame();
 
         // 卸载时性能定时器已停止，重新挂载后按当前开关状态恢复
         if (ShowPerformancePanel)
             StartPerformanceTimer();
+
+        // 卸载时动画时钟已停止（飞行/惯性/自动旋转/运动元素），重新挂载后恢复
+        if (NeedsContinuousTicker)
+            StartTicker();
     }
 
     private void ApplyMbTilesPath()
@@ -719,12 +731,16 @@ public partial class GlobeView : Panel
     /// <summary>请求重绘地球与覆盖层。</summary>
     public void Refresh()
     {
+        // 元素样式（Image / Size / Opacity / Orientation / IsVisible 等）依赖 Refresh 生效：
+        // billboard 槽位缓存需要一并重建，否则要等到下一次集合/图层变化才更新
+        InvalidateMotionItems();
         InvalidateAll();
     }
 
     private void InvalidateAll()
     {
         UpdateCameraAspect();
+        UpdateMotionFrame();
         _surface.Invalidate();
         _overlay.InvalidateVisual();
     }
@@ -735,13 +751,27 @@ public partial class GlobeView : Panel
         if (_pendingZoomLevel is not null)
             Dispatcher.UIThread.Post(ApplyPendingZoomLevel, DispatcherPriority.Render);
 
-        _overlay.InvalidateVisual();
+        // 首帧后叠加层按最新相机重绘一次；后续相机/图层变化各自失效叠加层，
+        // 不再让每个瓦片/运动帧都触发整层重绘
+        if (_surfaceFirstFrameRendered)
+        {
+            _surfaceFirstFrameRendered = false;
+            // GL 初始化完成后重新解析运动后端（可能从叠加层切换到 billboard）
+            Dispatcher.UIThread.Post(UpdateMotionFrame, DispatcherPriority.Background);
+            _overlay.InvalidateVisual();
+        }
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
         var result = base.ArrangeOverride(finalSize);
         UpdateCameraAspect();
+
+        // 视口尺寸变化影响运动快照的屏幕坐标；延后到布局完成后再重建
+        if (Math.Abs(finalSize.Width - _lastMotionViewportWidth) > 0.5d ||
+            Math.Abs(finalSize.Height - _lastMotionViewportHeight) > 0.5d)
+            RequestMotionFrameUpdate();
+
         return result;
     }
 
@@ -751,6 +781,16 @@ public partial class GlobeView : Panel
 
     private void OnLayersCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            // Clear() 不携带 OldItems：按已挂接集合逐个解绑（含运动元素与集合处理器）
+            foreach (var layer in _attachedLayers.ToArray())
+                DetachLayer(layer);
+
+            foreach (var layer in Layers)
+                AttachLayer(layer);
+        }
+
         if (e.OldItems != null)
         {
             foreach (GlobeLayer layer in e.OldItems)
@@ -763,33 +803,47 @@ public partial class GlobeView : Panel
                 AttachLayer(layer);
         }
 
+        InvalidateMotionItems();
+        UpdateMotionFrame();
         _overlay.InvalidateVisual();
         StartTicker();
     }
 
     private void AttachLayer(GlobeLayer layer)
     {
+        if (!_attachedLayers.Add(layer))
+            return;
+
         layer.PropertyChanged += OnLayerPropertyChanged;
         layer.Markers.CollectionChanged += OnLayerContentChanged;
         layer.Regions.CollectionChanged += OnLayerContentChanged;
         layer.Vectors.CollectionChanged += OnLayerContentChanged;
         layer.Labels.CollectionChanged += OnLayerContentChanged;
+        AttachMotionsOfLayer(layer);
     }
 
     private void DetachLayer(GlobeLayer layer)
     {
+        if (!_attachedLayers.Remove(layer))
+            return;
+
         layer.PropertyChanged -= OnLayerPropertyChanged;
         layer.Markers.CollectionChanged -= OnLayerContentChanged;
         layer.Regions.CollectionChanged -= OnLayerContentChanged;
         layer.Vectors.CollectionChanged -= OnLayerContentChanged;
         layer.Labels.CollectionChanged -= OnLayerContentChanged;
+        DetachMotionsOfLayer(layer);
     }
 
     /// <summary>图层整体显示/隐藏时立即重绘覆盖层，无需调用方手动 Refresh。</summary>
     private void OnLayerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(GlobeLayer.IsVisible))
+        {
+            InvalidateMotionItems();
+            UpdateMotionFrame();
             _overlay.InvalidateVisual();
+        }
     }
 
     private void OnLayerContentChanged(object? sender, NotifyCollectionChangedEventArgs e)

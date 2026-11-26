@@ -43,9 +43,26 @@ public sealed class GeoRasterTransform
         if (CoordinateSystem == CoordinateSystem.WebMercator)
         {
             var (mx, my) = CoordinateConverter.Wgs84ToWebMercator(latitude, longitude);
-            pixelX = (mx - OriginX) / PixelWidth;
             pixelY = (my - OriginY) / PixelHeight;
-            return pixelX >= -0.5d && pixelX <= width + 0.5d && pixelY >= -0.5d && pixelY <= height + 0.5d;
+            if (pixelY < -0.5d || pixelY > height + 0.5d)
+            {
+                pixelX = 0d;
+                return false;
+            }
+
+            // 跨 ±180° 的墨卡托栅格原点可能被展开到 170..190 这类区间：
+            // 与 WGS84 分支一样依次尝试经度、经度 +360、经度 −360
+            pixelX = (mx - OriginX) / PixelWidth;
+            if (pixelX >= -0.5d && pixelX <= width + 0.5d)
+                return true;
+
+            var worldWidth = 2d * Math.PI * GeoMath.EarthRadius;
+            pixelX = (mx + worldWidth - OriginX) / PixelWidth;
+            if (pixelX >= -0.5d && pixelX <= width + 0.5d)
+                return true;
+
+            pixelX = (mx - worldWidth - OriginX) / PixelWidth;
+            return pixelX >= -0.5d && pixelX <= width + 0.5d;
         }
 
         pixelY = (latitude - OriginY) / PixelHeight;
@@ -189,21 +206,18 @@ public sealed class GeoRaster
             (0d, 0d), (Width, 0d), (0d, Height), (Width, Height)
         };
 
-        var reference = double.NaN;
         double west = double.MaxValue, east = double.MinValue;
         double south = double.MaxValue, north = double.MinValue;
 
         foreach (var (x, y) in corners)
         {
             var geo = Transform.PixelToGeo(x, y);
-            if (double.IsNaN(reference))
-                reference = geo.Longitude;
 
-            // 跨 ±180° 经线的栅格：把四角经度展开到同一段连续区间（可能超出 [-180,180]）。
-            // 直接归一化会得到 west=170、east=-170 的反向区间，瓦片交集判断永远为假
-            var longitude = reference + MathUtil.NormalizeLongitudeDelta(geo.Longitude - reference);
-            west = Math.Min(west, longitude);
-            east = Math.Max(east, longitude);
+            // PixelToGeo 返回连续经度（跨 ±180° 的栅格会得到 170..190 这类区间），
+            // 直接取极值即可。不能再按 ±180° 折叠：经度跨度超过 180° 时会把矩形
+            // 折成数据区的补集，瓦片交集判断全部失败，底图也会被误剔除
+            west = Math.Min(west, geo.Longitude);
+            east = Math.Max(east, geo.Longitude);
             south = Math.Min(south, geo.Latitude);
             north = Math.Max(north, geo.Latitude);
         }

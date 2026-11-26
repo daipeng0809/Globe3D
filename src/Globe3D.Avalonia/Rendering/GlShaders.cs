@@ -281,4 +281,74 @@ void main()
     fragColor = vec4(uColor * a, a);
 }
 ";
+
+    /// <summary>运动图标 billboard 顶点着色器：世界/前向坐标在 GPU 上完成屏幕投影与朝向，CPU 只提供实例数据。</summary>
+    public const string BillboardVertex = @"#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCorner;      // -0.5..0.5
+layout(location = 1) in vec3 aWorld;
+layout(location = 2) in vec3 aForward;     // 前方参考点的世界坐标
+layout(location = 3) in vec2 aSize;        // width/height in pixels
+layout(location = 4) in float aOpacity;
+layout(location = 5) in float aRotationMode; // 0 = screen tangent, 1 = fixed angle
+layout(location = 6) in float aFixedAngle;   // fixed angle or tangent offset (radians)
+
+uniform mat4 uViewProj;
+uniform vec2 uViewport;
+
+out vec2 vUv;
+out float vOpacity;
+
+void main()
+{
+    vec4 clip = uViewProj * vec4(aWorld, 1.0);
+    vec2 center = clip.xy / clip.w;
+
+    float angle = aFixedAngle;
+    if (aRotationMode < 0.5) {
+        vec4 forwardClip = uViewProj * vec4(aForward, 1.0);
+        vec2 forwardNdc = forwardClip.xy / forwardClip.w;
+        vec2 direction = vec2((forwardNdc.x - center.x) * uViewport.x,
+                              -(forwardNdc.y - center.y) * uViewport.y);
+        if (dot(direction, direction) > 1e-6)
+            angle += atan(direction.y, direction.x) + 1.57079632679;
+    }
+
+    float c = cos(angle);
+    float s = sin(angle);
+    vec2 local = aCorner * aSize;
+    vec2 rotated = vec2(local.x * c - local.y * s, local.x * s + local.y * c);
+    vec2 offset = vec2(rotated.x / uViewport.x * 2.0,
+                       -rotated.y / uViewport.y * 2.0);
+
+    // 贴地图标与瓦片表面深度几乎相同，轻微向相机方向偏移避免被球面误遮挡
+    float depth = clamp(clip.z / clip.w - 0.01, -1.0, 1.0);
+    gl_Position = vec4(center + offset, depth, 1.0);
+
+    vUv = aCorner + 0.5;
+    vOpacity = aOpacity;
+}
+";
+
+    /// <summary>运动图标片元着色器：纹理采样 + 整体不透明度。</summary>
+    public const string BillboardFragment = @"#version 300 es
+precision highp float;
+precision highp sampler2D;
+
+in vec2 vUv;
+in float vOpacity;
+
+uniform sampler2D uTexture;
+
+out vec4 fragColor;
+
+void main()
+{
+    vec4 color = texture(uTexture, vUv);
+    if (color.a <= 0.003)
+        discard;
+    fragColor = vec4(color.rgb, color.a * vOpacity);
+}
+";
 }

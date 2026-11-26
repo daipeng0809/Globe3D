@@ -34,6 +34,10 @@
         <Button x:Name="VectorLayerButton" Content="矢量图层：开" FontSize="12" Padding="10,3" />
         <Button x:Name="GisVectorButton" Content="加载矢量文件" FontSize="12" Padding="10,3" />
         <Button x:Name="GisRasterButton" Content="加载栅格文件" FontSize="12" Padding="10,3" />
+        <Button x:Name="HeatmapButton" Content="热力图示例" FontSize="12" Padding="10,3" />
+        <Button x:Name="MotionButton" Content="运动示例" FontSize="12" Padding="10,3" />
+        <Button x:Name="MotionStressButton" Content="压力：1k" FontSize="12" Padding="10,3" />
+        <Button x:Name="MotionBenchButton" Content="基准：10k·60Hz" FontSize="12" Padding="10,3" />
         <Border Width="1" Background="#2A3E56" Margin="4,2" />
         <Button x:Name="DistanceButton" Content="距离" FontSize="12" Padding="10,3" />
         <Button x:Name="PolygonButton" Content="多边形" FontSize="12" Padding="10,3" />

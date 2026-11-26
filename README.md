@@ -67,6 +67,8 @@ polygons and text labels. The same control can switch to a flat 2D Web Mercator 
 | Vector shapes | Circles, squares, lines/polylines and polygons with hollow outlines, custom stroke colour/width/dash; layer visibility toggle |
 | GIS vector formats | GeoJSON, KML/KMZ, GPX, Shapefile (with `.prj` reprojection) and CSV/JSON point tables loaded as regular layer elements |
 | Raster layers | GeoTIFF, world-file images and ASCII Grid composited over the basemap, with opacity, NODATA transparency and DEM colour ramps |
+| Heatmaps | Weighted points rendered to a colour-ramp density raster (`HeatmapRasterBuilder`) and composited through the raster layer path |
+| Motion elements | Path-following icons with screen-tangent rotation, play/pause/seek, loop and ping-pong; 2D overlay or instanced GL billboard (Auto threshold) |
 | Measurement | Scale bar; distance measurement and polygon/circle/square area measurement with on-map results |
 | Labels | Avalonia vector text with overlap avoidance |
 | Interaction | Rotate, tilt, zoom, double-click fly-to, marker/ground picking |
@@ -304,6 +306,43 @@ rasterLayer.IsVisible = false;      // enter or leave the composition immediatel
 - All parsers are independent implementations of the public specifications listed in
   [Specifications, attribution and trademarks](https://github.com/daipeng0809/Globe3D/blob/master/docs/gis-formats.md#specifications-attribution-and-trademarks);
   no GDAL/PROJ/libtiff code is included. Trademark notices are in the same document.
+
+### Motion elements
+
+Icons can follow a great-circle route and rotate with the route's on-screen tangent:
+
+```csharp
+var path = new GlobeMotionPath()
+    .AddPoint(31.2304, 121.4737)   // People's Square
+    .AddPoint(31.2400, 121.4938)   // The Bund
+    .AddPoint(31.2288, 121.5162);  // Century Park
+
+var motionLayer = new GlobeLayer("Motion");
+motionLayer.Motions.Add(new GlobeMotionElement
+{
+    Path = path,
+    ImagePath = @"Assets\car.svg",
+    Size = 34,
+    Duration = TimeSpan.FromSeconds(14),
+    Loop = GlobeMotionLoop.Loop,
+    Orientation = GlobeMotionOrientation.ScreenTangent
+});
+globe.Layers.Add(motionLayer);
+
+var car = motionLayer.Motions[0];
+car.Play();                                        // Pause() / Stop() / Seek(0.5)
+globe.MotionClicked += (_, e) => Console.WriteLine(e.Element.Name);
+
+globe.MotionRenderMode = GlobeMotionRenderMode.Auto;   // Overlay / Billboard
+globe.BillboardThreshold = 256;                        // Auto switch threshold
+
+var motionStats = globe.GetMotionPerformanceSnapshot();
+// BillboardInstances / SampledMotions / Batches / Textures / BuildMilliseconds / UploadMilliseconds / DrawMilliseconds
+```
+
+`IconForwardOffsetDegrees` calibrates artwork drawn facing right or down. See
+[docs/motion-path.md](https://github.com/daipeng0809/Globe3D/blob/master/docs/motion-path.md) for path
+semantics, playback, hit testing, performance and the GL billboard backend.
 
 ### Image markers
 
@@ -695,6 +734,10 @@ dotnet run --project samples/Globe3D.Demo -- --flat-toggle-test
 dotnet run --project samples/Globe3D.Demo -- --orientation-test
 dotnet run --project samples/Globe3D.Demo -- --coordinate-test
 dotnet run --project samples/Globe3D.Demo -- --vector-test
+dotnet run --project samples/Globe3D.Demo -- --heatmap-test
+dotnet run --project samples/Globe3D.Demo -- --motion-test
+dotnet run --project samples/Globe3D.Demo -- --motion-gl-test
+dotnet run --project samples/Globe3D.Demo -- --motion-stress-test --auto-close 18
 dotnet run --project samples/Globe3D.Demo -- --zoom-level-test
 dotnet run --project samples/Globe3D.Demo -- --view-api-test
 dotnet run --project samples/Globe3D.Demo -- --reset-test

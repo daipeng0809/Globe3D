@@ -165,6 +165,49 @@ than toggling a layer every frame.
 - Raster layers are composited per requested tile and cached as GL textures like normal tiles.
 - When no raster layer is visible, `globe.TileSource` is used directly with no overhead.
 
+### Heatmaps from point data
+
+`HeatmapRasterBuilder` turns weighted points into a `GeoRaster` density field (Web Mercator grid plus
+separable smoothing) and colourises it with the same ramps as DEM rasters. The result uses the normal
+raster layer path, so compositing, opacity and automatic repaint behave exactly like other rasters:
+
+```csharp
+var points = new[]
+{
+    new HeatmapPoint(new GeoPoint(39.9042, 116.4074), weight: 1.0),
+    new HeatmapPoint(new GeoPoint(31.2304, 121.4737), weight: 0.8),
+    // ...
+};
+
+var options = new HeatmapRasterOptions
+{
+    RadiusMeters = 120_000,          // influence radius in Web Mercator metres (ground ≈ ×cos(lat))
+    CellSizeMeters = 4_000,          // grid cell; auto-enlarged by MaxDimension and the cell cap
+    ColorRamp = GeoRasterColorRamp.Jet,
+    Opacity = 0.8,                   // maximum alpha at the density peak
+    MinDensity = 0.02                // cells below stay transparent
+};
+
+var layer = globe.AddHeatmapLayer(points, options);
+
+// Rebuild in place when the data or parameters change:
+layer.Raster = HeatmapRasterBuilder.Build(points, options);
+```
+
+Notes:
+
+- Pure CPU: every point writes a kernel of roughly π(r/cell)² cells, followed by `SmoothPasses`
+  separable smoothing passes. Build large data sets off the UI thread.
+- `RadiusMeters` and `CellSizeMeters` are Web Mercator metres; the ground radius is about
+  `RadiusMeters × cos(latitude)`. A radius covering more than 4096 cells is rejected – enlarge
+  `CellSizeMeters` instead.
+- `MaxDensity` pins the normalisation when several heatmaps must share one colour scale.
+- The grid is generated in Web Mercator; points straddling ±180° are unwrapped around the first
+  point (e.g. 170..190). Raster sampling and tile culling both try ±360°, so both sides of the
+  antimeridian are displayed without splitting the layer.
+- Output size is capped by `MaxDimension` (default 2048 px on the longest side, 32-4096) and by a
+  total of 8 million cells; the cell size is enlarged automatically beyond that.
+
 ## Limitations
 
 - GeoTIFF support covers the common subset used by GIS exports. JPEG-compressed TIFFs, floating
@@ -183,9 +226,12 @@ than toggling a layer every frame.
 
 ## Demo
 
-The sample toolbar has **加载矢量文件** and **加载栅格文件** buttons that open a file picker and add
-the result to the globe. Use them with any of the supported formats to inspect styling and opacity;
-the status hint reports the number of markers/vectors or the raster size.
+The sample toolbar has **加载矢量文件**, **加载栅格文件** and **热力图示例** buttons; the first two open
+a file picker and add the result to the globe, while the last one generates weighted points around
+major Chinese cities, builds a heatmap raster and overlays it through `RasterLayers`. Use them with
+any of the supported formats to inspect styling and opacity; the status hint reports the number of
+markers/vectors, the raster size or the heatmap grid size. Run the demo with `--heatmap-test` to
+create the sample heatmap automatically and fly to it.
 
 ## Specifications, attribution and trademarks
 

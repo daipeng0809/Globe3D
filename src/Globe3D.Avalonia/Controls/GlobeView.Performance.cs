@@ -85,8 +85,9 @@ public partial class GlobeView
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        // 离开可视树后不再采样，避免定时器一直挂在 UI 线程上
+        // 离开可视树后不再采样或推进动画，避免定时器一直挂在 UI 线程上
         StopPerformanceTimer();
+        StopTicker();
         base.OnDetachedFromVisualTree(e);
     }
 

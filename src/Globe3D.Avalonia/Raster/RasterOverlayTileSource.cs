@@ -168,7 +168,9 @@ internal sealed class RasterOverlayTileSource : IPixelTileSource
             Name = entries.Count > 0 ? info.Name + " + 栅格" : info.Name,
             MinZoom = info.MinZoom,
             MaxZoom = info.MaxZoom,
-            Bounds = Merge(info.Bounds, rasterBounds),
+            // 底图 Bounds 为 null 表示全球覆盖：合成源必须同样保持全球，
+            // 否则会把“全球”收窄为栅格范围，范围外的底图瓦片被瓦片选择整体剔除
+            Bounds = info.Bounds is null ? null : Merge(info.Bounds, rasterBounds),
             Format = info.Format,
             CoordinateSystem = info.CoordinateSystem
         };

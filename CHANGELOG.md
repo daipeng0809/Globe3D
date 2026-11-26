@@ -3,6 +3,56 @@
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **点数据热力图**：`HeatmapRasterBuilder` 把带权重的点按影响半径生成 Web 墨卡托密度场，
+  经可分离平滑与色带映射得到 `GeoRaster`，通过 `GlobeView.AddHeatmapLayer` / `RasterLayers`
+  叠加在底图之上，显隐与透明度复用栅格图层能力；支持 `MaxDensity` 固定归一化、
+  `MinDensity` 透明阈值与 Gray / Terrain / Jet / CoolWarm 色带；示例工具栏新增「热力图示例」
+  按钮与 `--heatmap-test` 回归参数，[docs/gis-formats.md](docs/gis-formats.md) 增加用法说明
+- **运动图层**：`GlobeLayer.Motions` 支持沿大圆折线路径移动的图标；`GlobeMotionPath` 提供累计长度与
+  按距离取点/方位角，`GlobeMotionElement` 支持 `ScreenTangent`（按线路屏幕走势转向）/ `NorthUp` /
+  `Fixed`、播放/暂停/停止/`Seek`、`None` / `Loop` / `PingPong` 与 `Completed` 事件；
+  `GlobeView.MotionClicked` / `HitTestMotion`；示例工具栏新增「运动示例」按钮与 `--motion-test`，
+  说明见 [docs/motion-path.md](docs/motion-path.md)
+- **运动 billboard 后端**：`MotionRenderMode`（Auto / Overlay / Billboard）与 `BillboardThreshold`，
+  GL 实例化 billboard 在球体与大气之间绘制，按图标纹理分批、深度测试遮挡；SVG/位图图标自动栅格化；
+  平面模式或 GL 未就绪时自动回退 2D 叠加层；示例新增 `--motion-gl-test`
+- **运动性能快照与压力 Demo**：`GlobeView.GetMotionPerformanceSnapshot()` 返回可见元素数、
+  实例槽位数、本帧重采样数、draw 批次、纹理数、UI 构建耗时、实例上传/绘制耗时与实例缓冲字节数；
+  示例新增「压力：1k/10k」按钮与 `--motion-stress-test`（1k→10k 两阶段，写入 `[MOTION-STRESS]` 日志）；
+  实测 10k 目标为 4 批、429 KB 实例缓冲，GL 上传/绘制 <0.2 ms
+- **billboard 投影/朝向下放顶点着色器**：每实例只上传世界中心、前向参考点、尺寸与旋转模式，
+  屏幕投影、视口裁剪与屏幕切线全部在顶点着色器计算；运动元素按（图标, 尺寸）缓存栅格化结果
+  与绘制宽高，10k 目标的 UI 构建从约 17 ms 降到约 5 ms（实测 5.0–5.1 ms），实例缓冲为
+  11 floats/实例，CPU 成本不再随屏幕投影增长
+- **运动 billboard 错帧刷新与 60 Hz 基准**：相机与视口静止时每帧只重采样 1/3 的 billboard 槽位，
+  其余槽位复用上一帧世界坐标；相机/视口/集合/样式变化时全量重采样，背面元素保留零尺寸占位
+  以保持槽位序号稳定；新增 `MotionStaggerFrames`（默认 3，设为 1 即关闭错帧）；
+  图标、绘制尺寸与旋转参数改为按元素缓存，只在 `Refresh()` / 集合变更时重建；
+  `GetMotionPerformanceSnapshot()` 新增 `SampledMotions`。10k 目标 Debug 构建由 5.0 ms 降至
+  约 2.3 ms（p95 3.5 ms），Release 约 0.8 ms（p95 2.0 ms）；关闭错帧（`MotionStaggerFrames = 1`）
+  为 Debug 约 4.4 ms / Release 约 1.4 ms，与约 2.0–2.8 ms 的 GL 帧合计仍远低于 16.7 ms；
+  示例新增「基准：10k·60Hz」按钮与 `--motion-bench`（240 次采样输出 `[MOTION-BENCH]`，
+  含错帧周期与 `budget60Ok` 预算判定，`--motion-bench-full` 为全量对照）
+
+### 修复
+
+- 栅格 `Bounds` 在经度跨度超过 180° 时被按 ±180° 折叠成数据区的补集，导致瓦片全部被剔除、
+  底图大面积缺失；现在直接使用连续经度的四角极值
+- Web 墨卡托栅格采样补充 ±360° 经度尝试（与 WGS84 分支一致），跨 ±180° 的栅格两侧均可显示
+- 底图 `Bounds` 为 null（全球）时，栅格/热力图合成源不再把范围收窄为栅格范围，
+  在线底图叠加栅格后范围外的底图瓦片不再被剔除
+- 热力图：经度支持 0..360 约定并做 O(1) 归一化；核窗口按实际核半径计算，像元大于半径时
+  边界同步外扩；`MaxDimension` 上限降为 4096，并增加 800 万像元与单点核覆盖上限，
+  避免超大位图与长时间遍历；`Build(IEnumerable<GeoPoint>)` 的 null 参数改为抛 `ArgumentNullException`
+- 运动 billboard 诊断与快照的实例数改用实际提交数量；原先取实例缓冲容量（按倍增扩容，
+  含已剔除的旧数据），`GetMotionDiagnostics` / `GetMotionPerformanceSnapshot` 会高估实例数
+- 压力/基准日志的 FPS 改为按两次日志之间的渲染帧数计算：共享采样窗口被状态栏定时器重置时，
+  `GetPerformanceSnapshot().FramesPerSecond` 会因窗口过短显示 0
+
 ## [3.1.0] - 2026-11-22
 
 ### 新增

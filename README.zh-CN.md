@@ -60,6 +60,8 @@
 | 矢量图形 | 圆形、方形、线条/折线、多边形，支持镂空、边框颜色/宽度/虚线，图层可整体显隐                                     |
 | GIS 矢量格式 | GeoJSON、KML/KMZ、GPX、Shapefile（含 .prj 投影反算）、CSV/JSON 点表，直接加载为图层元素                    |
 | 栅格图层 | GeoTIFF、带配准文件的 PNG/JPEG、ASCII Grid 叠加在影像底图之上，支持透明度、NODATA 透明与 DEM 色带            |
+| 热力图   | 带权重的点数据生成色带密度栅格，复用栅格图层的叠加、透明度与显隐控制                                            |
+| 运动图层 | 沿路径移动的图标，按线路屏幕走势转向，支持播放/暂停/定位、循环与往返；2D 叠加或 GL 实例化 billboard（Auto 阈值切换）          |
 | 测量工具 | 比例尺；距离测量与多边形/圆形/方形面积测量，自动在图上标注长度与面积                                           |
 | 文字标注 | 使用 Avalonia 矢量绘制，中文清晰，自动防重叠避让                                                               |
 | 交互 | 左键旋转、右键倾斜、滚轮缩放、双击飞行、标记/地表拾取                                                          |
@@ -287,6 +289,43 @@ rasterLayer.IsVisible = false;      // 参与/退出合成立即生效
 - 格式矩阵、样式与限制详见 [docs/gis-formats.md](docs/gis-formats.md)（英文）。
 - 所有解析器均按公开格式规范独立实现，不包含 GDAL / PROJ / libtiff 等第三方代码；格式规范来源、
   商标与免责声明见该文档的 “Specifications, attribution and trademarks” 章节。
+
+### 运动图层
+
+图标可以沿大圆折线路径移动，并按线路在屏幕上的走势自动转向：
+
+```csharp
+var path = new GlobeMotionPath()
+    .AddPoint(31.2304, 121.4737)   // 人民广场
+    .AddPoint(31.2400, 121.4938)   // 外滩
+    .AddPoint(31.2288, 121.5162);  // 世纪公园
+
+var motionLayer = new GlobeLayer("运动图层");
+motionLayer.Motions.Add(new GlobeMotionElement
+{
+    Path = path,
+    ImagePath = @"Assets\car.svg",
+    Size = 34,
+    Duration = TimeSpan.FromSeconds(14),
+    Loop = GlobeMotionLoop.Loop,
+    Orientation = GlobeMotionOrientation.ScreenTangent
+});
+globe.Layers.Add(motionLayer);
+
+var car = motionLayer.Motions[0];
+car.Play();                                        // Pause() / Stop() / Seek(0.5)
+globe.MotionClicked += (_, e) => Console.WriteLine(e.Element.Name);
+
+globe.MotionRenderMode = GlobeMotionRenderMode.Auto;   // Overlay / Billboard
+globe.BillboardThreshold = 256;                        // Auto 切换阈值
+
+var motionStats = globe.GetMotionPerformanceSnapshot();
+// BillboardInstances / SampledMotions / Batches / Textures / BuildMilliseconds / UploadMilliseconds / DrawMilliseconds
+```
+
+图标素材默认“上方”为前进方向，车头朝右的素材用 `IconForwardOffsetDegrees = -90` 校正。
+路径插值、朝向模式、播放控制、命中测试与性能说明见
+[docs/motion-path.md](docs/motion-path.md)（英文）。
 
 ### 图片图标标记
 
@@ -689,6 +728,10 @@ dotnet run --project samples/Globe3D.Demo -- --flat-toggle-test       # 平面/�
 dotnet run --project samples/Globe3D.Demo -- --orientation-test       # 平面模式下 Heading/Pitch 不生效、切回三维恢复
 dotnet run --project samples/Globe3D.Demo -- --coordinate-test        # 坐标系检测与 GCJ/BD/墨卡托转换回归
 dotnet run --project samples/Globe3D.Demo -- --vector-test            # 矢量图形/测量/比例尺与图层显隐回归
+dotnet run --project samples/Globe3D.Demo -- --heatmap-test           # 城市点数据热力图：密度场 + 色带栅格叠加
+dotnet run --project samples/Globe3D.Demo -- --motion-test            # 运动图层：示例线路 + 小车，按走势转向
+dotnet run --project samples/Globe3D.Demo -- --motion-gl-test         # 强制 GL billboard，并验证平面模式回退叠加层
+dotnet run --project samples/Globe3D.Demo -- --motion-stress-test --auto-close 18   # 1k→10k 运动目标压力测试与性能快照
 dotnet run --project samples/Globe3D.Demo -- --zoom-level-test        # 缩放级别换算、上下限与平面模式回归
 dotnet run --project samples/Globe3D.Demo -- --view-api-test          # 切换保级、SetView、中心不回写与低空/高空俯仰回归
 dotnet run --project samples/Globe3D.Demo -- --reset-test             # 复位中心/缩放/俯仰/航向并取消旧飞行回归
